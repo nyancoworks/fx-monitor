@@ -1,6 +1,6 @@
 """Audit observed availability, never a provider publication-SLA attestation."""
 import datetime as dt
-from diagnostics.issue43_ny_incremental import validate_state, UTC
+from diagnostics.issue43_ny_incremental import validate_state
 
 
 def observed_availability(checkpoint, pair, now):

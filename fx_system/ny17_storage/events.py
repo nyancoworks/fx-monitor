@@ -4,8 +4,6 @@ import hashlib
 import json
 from collections import defaultdict
 
-from ..monitor_pairs import PAIR_KEYS as PAIRS
-
 MAX_RAW = 8 * 1024 * 1024
 
 

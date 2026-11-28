@@ -1,6 +1,5 @@
 """Optional Yahoo Finance FX chart rescue (unofficial, best effort)."""
 from __future__ import annotations
-import requests
 
 SETTINGS={"m5":("5m","5d",300),"h1":("60m","1mo",3600)}
 

@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 
 FILE_LIMIT = 32 * 1024 * 1024
 
