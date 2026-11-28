@@ -6,7 +6,7 @@ import json
 import os
 import time
 
-from diagnostics.issue43_ny_runtime import NYSidecar
+from .ny17_storage.sidecar import PartitionedSidecar
 from diagnostics.issue43_ny_shadow import build_shadow, close_utc, latest_closed_date
 from .core import ny17_frames
 from .indicator_calendar import ny17_sequence_valid
@@ -139,11 +139,14 @@ def run(root, key, *, repair=False):
     manifest = read_manifest(directory)
     if (repair and (not manifest or 'gap_repair' in manifest)) or (not repair and manifest):
         raise ValueError('invalid history operation for existing manifest')
-    archive = NYSidecar(root / '.private-ny17').load()
+    sidecar = PartitionedSidecar(root / '.private-ny17')
+    pairs = sidecar.load()['pairs']
     originals = verify_originals(root / 'evidence' / 'issue43-h1-originals')
     clock = dt.datetime.now(dt.timezone.utc)
     plan, gaps, joined = [], {}, {}
-    for pair, existing in sorted(archive['archive']['pairs'].items()):
+    for pair in sorted(pairs):
+        archive = sidecar.load_pair(pair)
+        existing = archive['archive']['pairs'][pair]
         if not supported_source(archive, pair, originals) or pair in archive['blocked_pairs']:
             raise ValueError('unverified retained history')
         if repair:
@@ -154,7 +157,7 @@ def run(root, key, *, repair=False):
             ranges = missing_ranges(existing, clock)
         joined[pair] = existing
         plan.extend((pair, start, end) for start, end in ranges)
-    if not plan or len(plan) > 250 or len(archive['archive']['pairs']) != 16:
+    if not plan or len(plan) > 250 or len(pairs) != 16:
         raise ValueError('history acquisition outside one-time request limit')
     with requests.Session() as session:
         response = session.get(API + '/api_usage', headers={'Authorization': 'apikey ' + key},

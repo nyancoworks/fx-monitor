@@ -126,10 +126,10 @@ def prepare_optional_calendar(root, run_id, env):
     return env
 
 
-def command(stage, root, run_id, source_commit, *, partitioned=False):
+def command(stage, root, run_id, source_commit):
     base = [sys.executable, '-m']
     archive = root / '.private-ny17'
-    archive_module = 'fx_system.ny17_storage.transport' if partitioned else 'fx_system.ny_archive_transport'
+    archive_module = 'fx_system.ny17_storage.transport'
     logs = root / '.private-run' / run_id
     commands = {
         'restore': base + [archive_module, 'restore', '--directory', str(archive), '--continuous'],
@@ -241,7 +241,7 @@ def save_snapshot(root, run_id, source_commit):
     if not history_path.exists():
         try:
             from .research_time_history import build as build_time_history
-            history = build_time_history(root/'.private-ny17/ny17-checkpoint.json',
+            history = build_time_history(root/'.private-ny17',
                                          source['evaluated_at'])
             history_path.write_text(json.dumps(history, ensure_ascii=False,
                                                sort_keys=True, allow_nan=False) + '\n')
@@ -333,8 +333,7 @@ def main():
             save_snapshot(root, run_id, commit)
             rc = 0
         else:
-            stage_command = command(args.stage, root, run_id, commit,
-                                    partitioned=os.environ.get('FX_NY17_STORAGE_MODE') == 'partitioned_candidate')
+            stage_command = command(args.stage, root, run_id, commit)
             if enabled() and args.stage == 'refresh':
                 stage_command = [sys.executable, '-m', 'fx_system.acceptance_replay']
             if enabled() and args.stage == 'history':

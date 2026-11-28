@@ -1,9 +1,10 @@
 import datetime as dt
-import json
 
 from diagnostics.issue43_ny_runtime import empty_checkpoint
 from diagnostics.issue43_ny_incremental import empty_archive, ingest
 from fx_system.research_time_history import build
+from fx_system.ny17_storage.checkpoint import save
+from fx_system.ny17_storage.partition_store import PartitionStore
 
 
 def test_private_archive_export_only_uses_closed_h1_and_keeps_provenance(tmp_path, monkeypatch):
@@ -17,9 +18,14 @@ def test_private_archive_export_only_uses_closed_h1_and_keeps_provenance(tmp_pat
                      source_digest='a'*64)
     checkpoint = empty_checkpoint()
     checkpoint['archive'] = archive
-    path = tmp_path/'ny17-checkpoint.json'
-    path.write_text(json.dumps(checkpoint))
-    result = build(path, clock)
+    store = PartitionStore(tmp_path / '.partition-store')
+    with store.publish(None):
+        pair = store.put(save(store, checkpoint))
+        root = store.put({'schema': 2, 'pairs': {'EURUSD': pair}})
+        store.advance(1, root)
+    store.db.close()
+    result = build(tmp_path, clock)
+    assert result['checkpoint_sha256'] == root
     assert result['schema'] == 'private_time_history_v1'
     assert result['provider_native_daily_verified'] is False
     assert result['pairs']['EURUSD']['h1_archived'] == len(rows)

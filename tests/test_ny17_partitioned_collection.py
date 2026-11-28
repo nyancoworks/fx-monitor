@@ -34,7 +34,6 @@ class PartitionedCollectionTest(unittest.TestCase):
             store.db.close()
             with patch.dict(os.environ, {"FX_NY17_MODE": "adopt",
                                          "FX_NY17_ARCHIVE_DIR": str(directory),
-                                         "FX_NY17_STORAGE_MODE": "partitioned_candidate",
                                          "FX_NY17_EVIDENCE_PROFILE": "",
                                          "FX_NY17_RESTORE_FAILED": "0"}):
                 context = configured(root, root / "data/cache.json", root / "data/latest.json")

@@ -1,7 +1,10 @@
 """Pair-scoped NY17 state for the normal collection stages."""
+import datetime as dt
 from pathlib import Path
 
-from diagnostics.issue43_ny_runtime import NYSidecar, empty_checkpoint, validate_checkpoint
+from ..monitor_pairs import PINNED_ORIGINAL_PAIRS
+
+from diagnostics.issue43_ny_runtime import NYSidecar, empty_checkpoint, observation, validate_checkpoint
 
 from .checkpoint import rebuild, save
 from .events import restore
@@ -19,6 +22,23 @@ class PairCapture(NYSidecar):
     def _commit(self, value):
         validate_checkpoint(value)
         self.value = value
+
+    def seed_additional_originals(self,evidence_directory,as_of=None):
+        """Append verified new-pair genesis; preserve all existing pair histories."""
+        from ..ny_observed_policy import verify_originals,supported_source
+        contracts=verify_originals(evidence_directory)
+        state=self.load();queue=[]
+        for pair,original in contracts.items():
+            if pair in PINNED_ORIGINAL_PAIRS:continue
+            received=dt.datetime.fromisoformat(original['received_as_of_utc'])
+            if as_of is not None and received.timestamp()>as_of:continue
+            if pair in state['archive']['pairs']:
+                # Existing observed history is never overwritten by a seed.
+                if not supported_source(state,pair,contracts):continue
+                continue
+            queue.append(observation(pair,list(original['bars'].values()),
+                received,kind='private_pinned_additional_seed'))
+        return self.update(queue)
 
     def quality(self, *args, **kwargs):
         # The normal analysis computes quality once at its final clock.
@@ -96,7 +116,6 @@ class PartitionedSidecar:
             [row for row in observations if row["pair"] == pair]), pairs)
 
     def seed_additional_originals(self, evidence_directory, as_of):
-        from ..ny_integration import PrivateArchive
         from ..ny_observed_policy import verify_originals
         contracts = verify_originals(evidence_directory)
 
@@ -107,7 +126,7 @@ class PartitionedSidecar:
                     return super().update([o for o in observations if o["pair"] == pair], **kwargs)
 
             seeded = SeedCapture(self.directory, capture.value)
-            PrivateArchive.seed_additional_originals(seeded, evidence_directory, as_of)
+            seeded.seed_additional_originals(evidence_directory, as_of)
             capture.value = seeded.value
 
         missing = set(contracts) - set(self.load()["pairs"])

@@ -3,17 +3,45 @@ import argparse
 from collections import Counter
 import json
 import os
+import tempfile
 from pathlib import Path
 
-from .. import ny_archive_transport as legacy
-from .checkpoint import save
 from .git_generation import GitGeneration, GitReader
 from .partition_store import PartitionStore
 from .partition_budget import OBJECT_RESERVE
 
-CURRENT = "ny17-checkpoint.json"
-PREVIOUS = "ny17-checkpoint.previous.json"
 REF = "ny17-validation-collection"
+
+
+def assert_directory(directory):
+    p = Path(directory)
+    if not p.is_absolute() or p.is_symlink():
+        raise ValueError("absolute non-symlink archive directory required")
+    if not p.exists():
+        p.mkdir(mode=0o700, parents=True)
+    if p.stat().st_mode & 0o077:
+        raise ValueError("archive directory must be private")
+    return p
+
+
+def atomically_write(path, data):
+    if path.is_symlink():
+        raise ValueError("symlink archive file forbidden")
+    fd, name = tempfile.mkstemp(prefix=".ny17-transport-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+        os.chmod(path, 0o600)
+        dfd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def install(store, transport, head):
@@ -44,46 +72,19 @@ def install(store, transport, head):
             store.advance(generation, key)
 
 
-def import_legacy(directory, store):
-    """One-time conversion of the pinned legacy current and previous checkpoints."""
-    previous = directory / PREVIOUS
-    with store.publish(None):
-        for source in (previous, directory / CURRENT):
-            if not source.exists():
-                continue
-            state = legacy.checked_json(source.read_bytes())
-            archive = state["archive"]
-            entries = {}
-            pairs = archive["pairs"].keys() | state["blocked_pairs"].keys() | {
-                r["pair"] for r in state["receipts"]}
-            for pair in sorted(pairs):
-                scoped = {**state,
-                          "archive": {**archive,
-                                      "pairs": {pair: archive["pairs"][pair]} if pair in archive["pairs"] else {},
-                                      "events": [e for e in archive["events"] if e["pair"] == pair]},
-                          "blocked_pairs": {pair: state["blocked_pairs"][pair]} if pair in state["blocked_pairs"] else {},
-                          "receipts": [r for r in state["receipts"] if r["pair"] == pair]}
-                entries[pair] = store.put(save(store, scoped))
-            store.advance(state["generation"], store.put({"schema": 2, "pairs": entries}))
-
-
 def restore(directory, store, transport):
     head = transport.fetch()
     if head is None:
-        if os.getenv("FX_NY17_CANDIDATE_BOOTSTRAP") != "true":
-            raise ValueError("missing candidate archive; explicit bootstrap required")
-        legacy.restore(directory, None, continuous=True)
-        import_legacy(directory, store)
-    else:
-        install(store, transport, head)
-    legacy.atomically_write(directory / ".partitioned-base", (head or "").encode())
+        raise ValueError("published NY17 archive is required")
+    install(store, transport, head)
+    atomically_write(directory / ".partitioned-base", head.encode())
     return receipt(store, "restored", head)
 
 
 def receipt(store, status, head):
     generation, root = store.roots()[0]
     if store.get(root).get("schema") != 2:
-        raise ValueError("unsupported candidate format; bootstrap on a fresh validation ref")
+        raise ValueError("unsupported candidate format; expected pair-scoped roots")
     partitions = store.db.execute("SELECT id,used FROM partitions ORDER BY id").fetchall()
     active, used = max((number, size) for number, size in partitions if size or number == 0)
     return {"status": status, "generation": generation, "generation_root_sha256": root,
@@ -108,7 +109,7 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--continuous", action="store_true", required=True)
     args = parser.parse_args()
-    directory = legacy.assert_directory(args.directory)
+    directory = assert_directory(args.directory)
     store = PartitionStore(directory / ".partition-store")
     transport = GitGeneration(Path.cwd(), branch=REF)
     operation = restore if args.operation == "restore" else publish

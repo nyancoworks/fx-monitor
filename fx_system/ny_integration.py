@@ -1,103 +1,20 @@
 """Opt-in NY17 publisher integration; performs no network requests."""
-from contextlib import contextmanager
 import datetime as dt
-import hashlib
 import json
 import os
-import tempfile
-import zipfile
 from pathlib import Path
-from diagnostics.issue43_ny_incremental import PAIRS,UTC,digest,snapshot
-from diagnostics.issue43_ny_incremental_e2e import ZIP_HASHES
+from diagnostics.issue43_ny_incremental import PAIRS,UTC,snapshot
 from .indicator_inputs import MACRO_TARGETS
-from diagnostics.issue43_ny_runtime import NYSidecar,observation,validate_checkpoint,MAX_CHECKPOINT_BYTES
+from diagnostics.issue43_ny_runtime import observation
 from .monitor_pairs import PINNED_ORIGINAL_PAIRS
-
-class PrivateArchive(NYSidecar):
-    def seed_additional_originals(self,evidence_directory,as_of=None):
-        """Append verified new-pair genesis; preserve all existing pair histories."""
-        from .ny_observed_policy import verify_originals,supported_source
-        contracts=verify_originals(evidence_directory)
-        state=self.load();queue=[]
-        for pair,original in contracts.items():
-            if pair in PINNED_ORIGINAL_PAIRS:continue
-            received=dt.datetime.fromisoformat(original['received_as_of_utc'])
-            if as_of is not None and received.timestamp()>as_of:continue
-            if pair in state['archive']['pairs']:
-                # Existing observed history is never overwritten by a seed.
-                if not supported_source(state,pair,contracts):continue
-                continue
-            queue.append(observation(pair,list(original['bars'].values()),
-                received,kind='private_pinned_additional_seed'))
-        return self.update(queue)
-
-    def load(self):
-        if self.directory.is_symlink() or self.path.is_symlink():raise ValueError('symlink archive forbidden')
-        return super().load()
-
-    @contextmanager
-    def _writer(self):
-        if self.directory.exists() and self.directory.stat().st_mode & 0o077:
-            raise ValueError('private archive directory permissions required')
-        with super()._writer():yield
-
-    @property
-    def backup(self):return self.directory/'ny17-checkpoint.previous.json'
-
-    def _replace(self,path,payload):
-        if path.is_symlink():raise ValueError('symlink destination forbidden')
-        fd,name=tempfile.mkstemp(dir=self.directory,prefix='.ny17-backup-')
-        try:
-            with os.fdopen(fd,'wb') as stream:
-                stream.write(payload);stream.flush();os.fsync(stream.fileno())
-            os.replace(name,path)
-            fd=os.open(self.directory,os.O_RDONLY)
-            try:os.fsync(fd)
-            finally:os.close(fd)
-        finally:Path(name).unlink(missing_ok=True)
-
-    def _commit(self,value):
-        validate_checkpoint(value)
-        payload=json.dumps(value,sort_keys=True,allow_nan=False).encode()
-        if len(payload)>MAX_CHECKPOINT_BYTES:raise ValueError('checkpoint capacity exceeded')
-        if self.path.exists():
-            prior=self.load()
-            if value['previous_checkpoint_sha256']!=digest(prior):raise ValueError('checkpoint generation conflict')
-            self._replace(self.backup,self.path.read_bytes())
-        self._replace(self.path,payload)
-
-    def restore_previous(self,expected_sha256):
-        """Explicit recovery with caller-verified backup identity; no silent reset."""
-        if not self.enabled:raise ValueError('disabled recovery')
-        with self._writer():
-            if self.backup.is_symlink() or self.backup.stat().st_size>MAX_CHECKPOINT_BYTES:raise ValueError('unsafe backup')
-            payload=self.backup.read_bytes();value=json.loads(payload);validate_checkpoint(value)
-            if digest(value)!=expected_sha256:raise ValueError('backup identity mismatch')
-            self._replace(self.path,payload)
-            return value['generation']
-
-    def bootstrap(self,evidence_directory,as_of):
-        if self.load()['generation']!=0:return {'status':'already_seeded'}
-        queue=[]
-        for name,expected in ZIP_HASHES.items():
-            path=Path(evidence_directory)/name
-            if hashlib.sha256(path.read_bytes()).hexdigest()!=expected:raise ValueError('seed ZIP hash mismatch')
-            with zipfile.ZipFile(path) as archive:
-                for entry in archive.namelist():
-                    data=json.loads(archive.read(entry));pair=data.get('pair',data.get('symbol','')).replace('/','')
-                    if data.get('provider')!='Twelve Data' or data.get('requested_timezone')!='UTC':raise ValueError('seed source mismatch')
-                    queue.append(observation(pair,data['rows'],as_of,kind='private_pinned_zip_seed'))
-        if sorted(x['pair'] for x in queue)!=sorted(PINNED_ORIGINAL_PAIRS):raise ValueError('incomplete seed universe')
-        report=self.update(queue)
-        if report.get('blocked_pairs'):raise ValueError('seed batch rejected')
-        return report
 
 class NYIntegration:
     def __init__(self,*,mode,directory,source_contract_verified=False,publication_verified=False,publication_lag_seconds=None,closed_holidays=(),evidence_profile=None,evidence_directory=None):
         if mode not in ('shadow','adopt'):raise ValueError('invalid NY mode')
         if type(source_contract_verified) is not bool or type(publication_verified) is not bool:raise ValueError('explicit evidence flags required')
         if publication_lag_seconds is not None and (type(publication_lag_seconds) is not int or publication_lag_seconds<0):raise ValueError('invalid publication lag')
-        self.mode=mode;self.sidecar=PrivateArchive(directory,enabled=True)
+        from .ny17_storage.sidecar import PartitionedSidecar
+        self.mode=mode;self.sidecar=PartitionedSidecar(directory)
         self.source_verified=source_contract_verified
         self.publication_verified=publication_verified and publication_lag_seconds is not None
         self.lag=publication_lag_seconds if publication_lag_seconds is not None else 0
@@ -165,9 +82,7 @@ class NYIntegration:
     def pair_checkpoint(self, pair):
         if self.value is None:
             return None
-        if hasattr(self.sidecar, "load_pair"):
-            return self.sidecar.load_pair(pair)
-        return self.value
+        return self.sidecar.load_pair(pair)
 
     def context(self,pair,now):
         value = self.pair_checkpoint(pair)
@@ -223,7 +138,4 @@ def configured(root,cache_path,output_path):
     integration = NYIntegration(mode=mode,directory=directory,source_contract_verified=os.getenv('FX_NY17_SOURCE_CONTRACT_VERIFIED')=='1',publication_verified=os.getenv('FX_NY17_PUBLICATION_VERIFIED')=='1',publication_lag_seconds=int(lag) if lag is not None else None,closed_holidays=json.loads(os.getenv('FX_NY17_CLOSED_HOLIDAYS','[]')),
                          evidence_profile=profile,evidence_directory=Path(root)/'evidence/issue43-h1-originals' if profile else None)
 
-    if os.getenv("FX_NY17_STORAGE_MODE") == "partitioned_candidate":
-        from .ny17_storage.sidecar import PartitionedSidecar
-        integration.sidecar = PartitionedSidecar(directory)
     return integration
