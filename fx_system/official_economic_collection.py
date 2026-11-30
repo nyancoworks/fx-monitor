@@ -15,6 +15,7 @@ PATH = Path('data/economic-background/official.json')
 SCHEMA = 'saved_official_economic_v1'
 LIMIT = 512 * 1024
 RETRY_DELAY = 30 * 60
+FORBIDDEN_COOLDOWN = 7 * 24 * 60 * 60
 
 
 class ResponseLimitError(ValueError):
@@ -68,6 +69,12 @@ def _failure(error, stage):
 
 
 def _attempt_due(prior, day, now):
+    failure = prior.get('failure', {})
+    attempted = prior.get('attempted_at_utc')
+    if (prior.get('status') == 'unavailable' and failure.get('reason') == 'http'
+            and failure.get('http_status') == 403 and type(attempted) is int
+            and now - attempted < FORBIDDEN_COOLDOWN):
+        return False
     if prior.get('attempt_day') != day:
         return True
     if prior.get('status') != 'unavailable' or prior.get('attempt_count', 1) >= 2:

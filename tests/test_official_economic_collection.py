@@ -8,11 +8,26 @@ from urllib.error import HTTPError, URLError
 
 from fx_system.murphy_report import _official_fundamentals
 from fx_system import official_economic_sources as sources
-from fx_system.official_economic_collection import prepare, load, for_pair, PATH, RETRY_DELAY, SCHEMA
+from fx_system.official_economic_collection import (
+    FORBIDDEN_COOLDOWN, PATH, RETRY_DELAY, SCHEMA, _attempt_due, for_pair, load, prepare,
+)
 from fx_system.economic_calendar_collection import _json, _write
 
 
 class OfficialEconomicTests(unittest.TestCase):
+    def test_http_403_cooldown_reads_existing_records_across_utc_days(self):
+        now = int(datetime(2026, 11, 30, 6, 50, tzinfo=timezone.utc).timestamp())
+        rejected = {'status': 'unavailable', 'attempt_day': '2026-11-30', 'attempt_count': 2,
+                    'attempted_at_utc': now, 'failure': {'reason': 'http', 'http_status': 403,
+                                                         'retryable': False, 'stage': 'primary'}}
+        self.assertFalse(_attempt_due(rejected, '2026-11-30', now + 3600))
+        self.assertFalse(_attempt_due(rejected, '2026-12-01', now + 86400))
+        self.assertFalse(_attempt_due(rejected, '2026-12-07', now + FORBIDDEN_COOLDOWN - 1))
+        self.assertTrue(_attempt_due(rejected, '2026-12-07', now + FORBIDDEN_COOLDOWN))
+        self.assertTrue(_attempt_due({**rejected, 'status': 'saved'}, '2026-12-01', now + 86400))
+        self.assertTrue(_attempt_due({**rejected, 'failure': {'reason': 'http', 'http_status': 503}},
+                                     '2026-12-01', now + 86400))
+
     def test_daily_refresh_falls_back_without_advancing_success_clock(self):
         now = int(datetime(2026, 1, 5, 2, tzinfo=timezone.utc).timestamp())
         rate_data = (

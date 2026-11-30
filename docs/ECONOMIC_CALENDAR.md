@@ -9,6 +9,9 @@ Only a transport failure, timeout, or HTTP 408/500/502/503/504 without
 after at least 30 minutes. Pre-diagnostic failures can be retried once that day
 to recover or classify them. No additional run is started. A successful source
 does not get fetched again that day.
+An explicit HTTP 403 suspends requests for that source for seven days from
+the saved attempt, including across UTC dates. The next attempt can occur only
+in an existing collection run. A successful fetch resumes the usual cadence.
 No key is sent and the old Finance Calendar endpoints receive no requests.
 Finance Calendar input and receipt files remain readable for historical use.
 The old private switch is retained so the replacement respects the same opt-in;
