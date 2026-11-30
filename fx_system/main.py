@@ -14,6 +14,7 @@ from .yahoo_provider import fetch_yahoo
 from .provenance import record, reconcile_existing, assess_feed_consistency, key as provenance_key
 from .data_quality import evaluate_pair
 from .acquisition import request_plan, h1_recovery_needed, rebuild_verified_h1, retry_after_seconds
+from .gap_recovery import reconcile, request_window
 from .catchup import needs_m5_catchup
 from .minute_quota import MinuteQuota
 from .saved_economic_calendar import build_outlook_with_saved_calendar
@@ -146,6 +147,7 @@ def _refresh(ny=None):
         raw={"m5":cached.get("m5",[]),"h1":cached.get("h1",[]),"d1":[]}
         provenance={}
         for source_tf in ('m5','h1'):
+            reconcile(cached, source_tf, now)
             provenance.update(reconcile_existing(cached,source_tf))
         from .new_pair_bootstrap import due, plan as bootstrap_plan, mark_attempt
         bootstrap=due(name,cached,os.getenv("FX_NEW_PAIR_H1_BOOTSTRAP")=="1")
@@ -203,7 +205,17 @@ def _refresh(ny=None):
                         request_now=int(time.time())
                         minute_quota.reserve(time.monotonic())
                         if bootstrap and tf=="h1":mark_attempt(cached,request_now)
+                        normal_limit = limit
+                        limit = request_window(cached, tf, limit, request_now, RETAINED_BARS[tf])
                         rows,credit_header=fetch(session,key,pair,provider,limit,request_now)
+                        if limit > normal_limit:
+                            # Keep ordinary refresh semantics for the normal window.
+                            # The extended prefix may only supply previously missing slots.
+                            normal_stamps = set(sorted({bar["timestamp"] for bar in rows})[-normal_limit:])
+                            pending = cached["gap_recovery_v1"][tf]["pending"]
+                            present = {bar["timestamp"] for bar in cached.get(tf, [])}
+                            rows = [bar for bar in rows if bar["timestamp"] in normal_stamps
+                                    or (str(bar["timestamp"]) in pending and bar["timestamp"] not in present)]
                         acquisition[tf].update({"status":"received" if rows else "received_empty",
                             "request_as_of":request_now,"returned_closed_bars":len(rows),
                             "returned_latest_closed":max((b["timestamp"] for b in rows),default=None)})
@@ -305,6 +317,8 @@ def _refresh(ny=None):
         # Also reconstruct after M5 when recovery changed the interval order.
         raw['h1'],provenance=rebuild_verified_h1(raw['h1'],raw['m5'],provenance,int(time.time()))
         cached['h1']=raw['h1']
+        for source_tf in ('m5', 'h1'):
+            reconcile(cached, source_tf, now)
         # Native provider D1 is not a certified NY17 candle; discard legacy cache.
         cached.pop("d1",None)
         cached.pop("d1_last_confirmed_day",None)
@@ -382,6 +396,7 @@ def _refresh(ny=None):
             merged.update({b["timestamp"]:b for b in rows})
             raw["m5"]=sorted(merged.values(),key=lambda b:b["timestamp"])[-RETAINED_BARS['m5']:]
             cache[name]["m5"]=raw["m5"]
+            reconcile(cache[name], "m5", request_at)
             provenance=data["decision_data"]["provenance"]
             provenance=record(provenance,"m5",rows,"Twelve Data")
             data["decision_data"]["provenance"]=provenance
