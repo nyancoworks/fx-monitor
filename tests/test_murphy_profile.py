@@ -169,7 +169,9 @@ class MurphyProfileTest(unittest.TestCase):
             'observed_at_utc': CLOCK, 'events': [{'currency': base, 'title': '合成指標',
                 'timing': 'upcoming', 'scheduled_at_utc': CLOCK + 3600, 'impact': 'high'}],
         }
-        card = _card(row, None, {'changed_fields': ['grade']})['text']
+        previous = {'changed_fields': ['grade'], 'previous': {'grade': 'B'},
+                    'current': {'grade': 'A'}}
+        card = _card(row, None, previous, delivery_details=True)['text']
         for value in ('+0.2000 ↑', '-0.1000 ↓', '差 +0.3000', '評価に変化',
                       '合成指標', 'JST', '急変動に注意'):
             self.assertIn(value, card)
