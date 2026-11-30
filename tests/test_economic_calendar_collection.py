@@ -170,6 +170,31 @@ class CollectionTests(unittest.TestCase):
                 failed=build_outlook_with_saved_calendar({}, {}, evaluated_at=CLOCK+10)
             self.assertEqual(failed['strategy_assessments'][0]['economic_calendar_context']['acquisition_age_seconds'],10)
 
+    def test_payment_required_is_reported_without_replacing_the_saved_calendar(self):
+        from fx_system.murphy_report import _fundamentals
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.config(root)
+            prepare_calendar(root, run_id='123', clock=lambda: CLOCK,
+                             get=self.fake_get([]), persist=lambda *args: None)
+            saved = (root / RELATIVE_PATH).read_bytes()
+            result = prepare_calendar(root, run_id='124', clock=lambda: CLOCK,
+                                      get=lambda *args, **kwargs: (402, b'private response', CLOCK),
+                                      persist=lambda *args: None)
+            self.assertEqual(result['reason'], 'provider_payment_required')
+            self.assertEqual((root / RELATIVE_PATH).read_bytes(), saved)
+            with patch('fx_system.economic_calendar_collection.prepare_calendar', return_value=result):
+                env = prepare_optional_calendar(root, '124', {'FX_DATA_ROOT': str(root)})
+            with patch.dict(os.environ, env, clear=True):
+                outlook = build_outlook_with_saved_calendar({}, {}, evaluated_at=CLOCK+10)
+            record = outlook['strategy_assessments'][0]
+            self.assertEqual(record['economic_calendar_context']['observed_at_utc'], CLOCK)
+            rendered = _fundamentals(record, delivery_details=True)
+            self.assertIn('提供元が支払いを要求', rendered)
+            self.assertIn('保存済み最終取得', rendered)
+            self.assertNotIn('private response', rendered)
+
     def test_real_refresh_entry_continues_after_optional_collection_exception(self):
         from fx_system import private_runtime as runtime
         with tempfile.TemporaryDirectory() as folder:

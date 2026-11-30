@@ -108,6 +108,8 @@ def enrich_outlook(outlook, calendar):
             "background": summarize_background(selected, (pair[:3], pair[3:])),
             "value_evidence_version": 2,
         }
+        if isinstance(calendar, dict) and calendar.get('collection_reason') == 'provider_payment_required':
+            assessment['economic_calendar_context']['collection_reason'] = 'provider_payment_required'
         if isinstance(calendar, dict) and isinstance(calendar.get('policy_reference'), dict):
             reference = calendar['policy_reference']
             # Keep only the two relevant currencies, even if calendar loading failed.

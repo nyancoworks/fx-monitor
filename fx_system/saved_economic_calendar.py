@@ -71,6 +71,8 @@ def configured_calendar(*, evaluated_at):
         result['policy_reference'] = policy
     status = os.environ.get('FX_ECONOMIC_CALENDAR_COLLECTION_STATUS')
     result['collection_status'] = status if status in ('saved', 'unavailable', 'already_attempted') else 'unverified'
+    if status == 'unavailable' and os.environ.get('FX_ECONOMIC_CALENDAR_COLLECTION_REASON') == 'provider_payment_required':
+        result['collection_reason'] = 'provider_payment_required'
     return result
 
 

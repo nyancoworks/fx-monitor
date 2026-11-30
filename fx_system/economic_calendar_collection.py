@@ -217,8 +217,12 @@ def prepare_calendar(root, *, run_id, clock=time.time, get=None, persist=None):
     attempt = {'schema': 'economic_calendar_collection_result_v1', 'run_id': run_id,
                'observed_at_utc': int(clock()), 'status': outcome,
                'requests': len(manifest['requests'])}
-    if outcome=='unavailable' and any(r.get('http_status') in (401,403) for r in manifest['requests']):
-        attempt['reason']='api_authentication_failed'
+    if outcome == 'unavailable':
+        statuses = {r.get('http_status') for r in manifest['requests']}
+        if 402 in statuses:
+            attempt['reason'] = 'provider_payment_required'
+        elif statuses & {401, 403}:
+            attempt['reason'] = 'api_authentication_failed'
     _write(collection_path, _json(attempt)); files.append(collection_path)
     writer(root, files)
-    return {'status': outcome, 'requests': len(manifest['requests'])}
+    return {k: attempt[k] for k in ('status', 'requests', 'reason') if k in attempt}

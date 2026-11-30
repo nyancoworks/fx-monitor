@@ -105,6 +105,21 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(row['status'],'same_direction')
         self.assertIn('掲載から外れた（撤回とは別）',render([row],100,200))
 
+    def test_null_expiry_keeps_condition_and_rank_comparable(self):
+        from unittest.mock import patch
+        old = view()
+        prior = old['scheduled_outlook']['strategy_assessments'][0]
+        prior.update(expiry=None, entry_condition='previous trigger')
+        new = deepcopy(old)
+        current = new['scheduled_outlook']['strategy_assessments'][0]
+        current['entry_condition'] = 'current trigger'
+        with patch('fx_system.scenario_continuity.report_records',
+                   side_effect=[[current], [dict(prior, pair='GBPUSD'), prior]]):
+            row = compare_views(new, old)[0]
+        self.assertEqual((row['previous_rank'], row['current_rank']), (2, 1))
+        self.assertIn('entry_condition', row['changed_fields'])
+        self.assertIn('EURUSD', render([row], 100, 200))
+
     def test_full_verified_exports_and_missing_tampered_future_prior(self):
         current=build_strategy_report_export(json.dumps(snapshot()).encode(),SOURCE)
         from unittest.mock import patch

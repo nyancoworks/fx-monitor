@@ -10,19 +10,19 @@ from .strategy_report import report_records
 SCHEMA = 'saved_scenario_continuity_v1'
 FIELDS = ('direction','grade','reference_levels','invalidation','waiting_conditions',
           'formation_conditions','scenario_conditions','opposing_evidence','reasons','swing_context',
-          'technical_outlook','wave_price_plan','price_plan')
+          'technical_outlook','wave_price_plan','price_plan','entry_condition')
 LABELS = {'direction':'方向','grade':'評価','reference_levels':'構造水準',
           'invalidation':'撤回水準','waiting_conditions':'待つ条件',
           'formation_conditions':'成立条件','scenario_conditions':'確認段階',
           'opposing_evidence':'反対根拠','reasons':'主根拠','swing_context':'スイング大局と仕掛け',
-          'price_plan':'SB・スパン価格計画','technical_outlook':'テクニカル見通し','wave_price_plan':'波の価格計画'}
+          'entry_condition':'仕掛け条件','price_plan':'SB・スパン価格計画','technical_outlook':'テクニカル見通し','wave_price_plan':'波の価格計画'}
 
 
 def _brief(record):
     result = {k:deepcopy(record.get(k)) for k in
             ('assessment','direction','grade','grade_reason','skip_reason','expiry',
              'reference_levels','invalidation','waiting_conditions','formation_conditions',
-             'scenario_conditions','reasons','opposing_evidence')}
+             'scenario_conditions','reasons','opposing_evidence','entry_condition')}
     if 'price_plan' in record:
         plan = record['price_plan']
         result['price_plan'] = {k: plan.get(k) for k in ('entry','stop','target','status')}
@@ -82,8 +82,17 @@ def compare_views(current, previous, *, current_selection_version=2, previous_se
     """Called only after both views are restored and bound to their saved blobs."""
     new = current['scheduled_outlook']['strategy_assessments']
     old = {(r['pair'],r['strategy']):r for r in previous['scheduled_outlook']['strategy_assessments']}
-    selected_new = {(r['pair'],r['strategy']) for r in report_records(current['scheduled_outlook'],selection_version=current_selection_version)}
-    selected_old = {(r['pair'],r['strategy']) for r in report_records(previous['scheduled_outlook'],selection_version=previous_selection_version)}
+    def ranks(view, selection_version):
+        result = {}
+        by_strategy = {}
+        for record in report_records(view['scheduled_outlook'], selection_version=selection_version):
+            strategy = record['strategy']
+            by_strategy[strategy] = by_strategy.get(strategy, 0) + 1
+            result[(record['pair'], strategy)] = by_strategy[strategy]
+        return result
+
+    selected_new = ranks(current, current_selection_version)
+    selected_old = ranks(previous, previous_selection_version)
     rows=[]
     for record in new:
         key=(record['pair'],record['strategy']); prior=old[key]
@@ -107,7 +116,8 @@ def compare_views(current, previous, *, current_selection_version=2, previous_se
         else: status='not_reviewed'
         rows.append({'pair':key[0],'strategy':key[1],'status':status,
             'changed_fields':changed,'previous':_brief(prior),'current':_brief(record),
-            'previous_default_listed':key in selected_old,'current_default_listed':key in selected_new})
+            'previous_default_listed':key in selected_old,'current_default_listed':key in selected_new,
+            'previous_rank':selected_old.get(key),'current_rank':selected_new.get(key)})
     return rows
 
 
@@ -127,9 +137,10 @@ def render(rows, previous_clock, current_clock):
             if row['previous_default_listed'] and not row['current_default_listed']:
                 text+='。保存既定掲載から外れた（撤回とは別）'
             current=row['current']
-            if current.get('expiry',{}).get('status')=='withdrawn':
+            expiry = current.get('expiry') or {}
+            if expiry.get('status')=='withdrawn':
                 label = '仕掛け計画停止：' if current.get('swing_context', {}).get('entry_status') == 'paused' else '今回保存は撤回状態：'
-                text+='。'+label+str(current['expiry'].get('reason') or current.get('skip_reason') or current.get('grade_reason') or '理由は今回評価を参照')
+                text+='。'+label+str(expiry.get('reason') or current.get('skip_reason') or current.get('grade_reason') or '理由は今回評価を参照')
             elif row['status']=='no_longer_reviewed':
                 text+='。今回理由：'+str(('確定足は取得済み・価格計画を構成できず見送り' if current.get('skip_reason') == 'price_plan_unformed' else current.get('skip_reason')) or current.get('grade_reason') or '今回評価を参照')
             follow=row.get('previous_condition_followthrough',{})

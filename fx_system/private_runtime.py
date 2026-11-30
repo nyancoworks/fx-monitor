@@ -121,6 +121,8 @@ def prepare_optional_calendar(root, run_id, env):
     try:
         outcome = prepare_calendar(root, run_id=run_id)
         env['FX_ECONOMIC_CALENDAR_COLLECTION_STATUS'] = outcome['status']
+        if outcome.get('reason') == 'provider_payment_required':
+            env['FX_ECONOMIC_CALENDAR_COLLECTION_REASON'] = 'provider_payment_required'
     except Exception:
         env['FX_ECONOMIC_CALENDAR_COLLECTION_STATUS'] = 'unavailable'
     return env
