@@ -1,9 +1,11 @@
 """Refresh public economic references inside the existing private FX run."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 from pathlib import Path
 import time
+from urllib.error import HTTPError, URLError
 import urllib.request
 
 from . import official_economic_sources as sources
@@ -12,6 +14,11 @@ from .economic_calendar_collection import _NoRedirect, _json, _persist, _private
 PATH = Path('data/economic-background/official.json')
 SCHEMA = 'saved_official_economic_v1'
 LIMIT = 512 * 1024
+RETRY_DELAY = 30 * 60
+
+
+class ResponseLimitError(ValueError):
+    pass
 
 
 def _get(url):
@@ -28,8 +35,8 @@ def _get(url):
                 return bytes(body)
             body.extend(chunk)
             if len(body) > LIMIT:
-                break
-    raise ValueError('official response limit')
+                raise ResponseLimitError('official response limit')
+    raise TimeoutError('official response deadline')
 
 
 def load(root):
@@ -40,6 +47,36 @@ def load(root):
     except (OSError, ValueError, KeyError, TypeError, RecursionError, RuntimeError):
         pass
     return {}
+
+
+def _failure(error, stage):
+    detail = {'stage': stage, 'reason': 'invalid_response', 'retryable': False}
+    if isinstance(error, HTTPError):
+        with error:
+            detail.update(reason='http', http_status=error.code,
+                          retryable=(error.code in (408, 500, 502, 503, 504)
+                                     and not (error.headers and error.headers.get('Retry-After'))))
+    elif isinstance(error, ResponseLimitError):
+        detail['reason'] = 'response_limit'
+    elif isinstance(error, TimeoutError) or (
+        isinstance(error, URLError) and isinstance(error.reason, TimeoutError)
+    ):
+        detail.update(reason='timeout', retryable=True)
+    elif isinstance(error, (URLError, OSError, HTTPException)):
+        detail.update(reason='transport', retryable=True)
+    return detail
+
+
+def _attempt_due(prior, day, now):
+    if prior.get('attempt_day') != day:
+        return True
+    if prior.get('status') != 'unavailable' or prior.get('attempt_count', 1) >= 2:
+        return False
+    # Older production records did not retain an error type or attempt clock.
+    if 'failure' not in prior:
+        return True
+    return (prior['failure']['retryable'] is True
+            and now - prior['attempted_at_utc'] >= RETRY_DELAY)
 
 
 def prepare(root, *, clock=time.time, fetch=_get, persist=_persist):
@@ -53,13 +90,23 @@ def prepare(root, *, clock=time.time, fetch=_get, persist=_persist):
         url = template.format(year=today.year)
         registry['policy:' + currency] = (url, lambda raw, c=currency, u=url: sources.decision(raw, c, u, today))
     for name, (_, url) in sources.CALENDARS.items():
-        registry['calendar:' + name] = (url, lambda raw, key=name: sources.calendar(raw, key, today, fetch))
+        registry['calendar:' + name] = (url, None)
 
     def update(item):
         name, (url, parse) = item
         prior = previous.get(name, {})
-        if prior.get('attempt_day') == day:
-            return name, prior
+        attempt_count = prior.get('attempt_count', 1) + 1 if prior.get('attempt_day') == day else 1
+        stage = 'primary'
+
+        def parse_calendar(raw):
+            def follow(link):
+                nonlocal stage
+                stage = 'linked'
+                return fetch(link)
+
+            return sources.calendar(raw, name.removeprefix('calendar:'), today, follow)
+
+        parse = parse if parse is not None else parse_calendar
         try:
             try:
                 data = parse(fetch(url))
@@ -68,6 +115,7 @@ def prepare(root, *, clock=time.time, fetch=_get, persist=_persist):
                     raise
                 # An official, year-specific index can be empty in January.
                 url = sources.POLICY['EUR'].format(year=today.year - 1)
+                stage = 'previous_year'
                 data = sources.decision(fetch(url), 'EUR', url, today)
             if name.startswith('policy:') and prior.get('data', {}).get('date', '') > data['date']:
                 raise ValueError('older official decision')
@@ -85,16 +133,19 @@ def prepare(root, *, clock=time.time, fetch=_get, persist=_persist):
                               'by_currency': by_currency, 'received': sorted(data)}
             return name, {'status': 'saved', 'attempt_day': day, 'observed_at_utc': int(clock()),
                           'url': url, 'data': data}
-        except Exception:
-            # Provider failures preserve successful data and clocks. Never put
-            # response bodies or exception strings into evidence or logs.
+        except Exception as error:
+            # Keep only fixed diagnostic metadata. Saved values and their
+            # success clocks survive a failed fetch or parse.
             return name, {**prior, 'status': 'unavailable', 'attempt_day': day,
+                          'attempt_count': attempt_count, 'attempted_at_utc': int(clock()),
+                          'failure': _failure(error, stage),
                           'url': prior.get('url', url)}
 
-    if all(previous.get(name, {}).get('attempt_day') == day for name in registry):
+    due = [item for item in registry.items() if _attempt_due(previous.get(item[0], {}), day, now)]
+    if not due:
         return
     with ThreadPoolExecutor(max_workers=6) as pool:
-        saved = dict(pool.map(update, registry.items()))
+        saved = {**previous, **dict(pool.map(update, due))}
     payload = _json({'schema': SCHEMA, 'sources': saved})
     if len(payload) > LIMIT:
         raise ValueError('official reference too large')

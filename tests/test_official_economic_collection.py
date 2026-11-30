@@ -1,11 +1,15 @@
 from datetime import date, datetime, timezone
+from email.message import Message
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from urllib.error import HTTPError, URLError
 
 from fx_system.murphy_report import _official_fundamentals
 from fx_system import official_economic_sources as sources
-from fx_system.official_economic_collection import prepare, load, for_pair, PATH
+from fx_system.official_economic_collection import prepare, load, for_pair, PATH, RETRY_DELAY, SCHEMA
+from fx_system.economic_calendar_collection import _json, _write
 
 
 class OfficialEconomicTests(unittest.TestCase):
@@ -68,3 +72,55 @@ class OfficialEconomicTests(unittest.TestCase):
             b'<dt>17/12/2026</dt><dd>Governing Council of the ECB: monetary policy meeting in Frankfurt (Day 2)',
             'ECB', date(2026, 12, 1))
         self.assertIsNone(event['scheduled_at_utc'])
+
+    def test_same_day_retry_is_bounded_and_only_repeats_transient_sources(self):
+        day = '2026-01-05'
+        now = int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp())
+        calendars = sources.CALENDARS
+        bls, rbnz, boc = (calendars[name][1] for name in ('BLS', 'RBNZ', 'BoC'))
+        link = 'https://www.rbnz.govt.nz/news-and-events/how-we-release-information/ocr-decision-dates-example'
+        official = {
+            key: {'status': 'saved', 'attempt_day': day}
+            for key in ['rates', *('policy:' + c for c in sources.POLICY),
+                        *('calendar:' + n for n in calendars)]
+        }
+        # Model the three old production records that had no error metadata.
+        for key in ('calendar:RBNZ', 'calendar:BLS', 'policy:NZD'):
+            official[key] = {'status': 'unavailable', 'attempt_day': day}
+        official.pop('calendar:BoC')
+        requested = []
+
+        def fetch(url):
+            requested.append(url)
+            if url == rbnz:
+                return f'<a href="{link.removeprefix('https://www.rbnz.govt.nz')}">Upcoming OCR announcements</a>'.encode()
+            if url == link:
+                raise URLError(TimeoutError('sensitive transport error'))
+            if url == boc:
+                raise TimeoutError('timeout')
+            if url == bls:
+                raise HTTPError(url, 403, 'sensitive title', Message(), io.BytesIO(b'error page'))
+            return b'unexpected policy format'
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            _write(root / PATH, _json({'schema': SCHEMA, 'sources': official}))
+            prepare(root, clock=lambda: now, fetch=fetch, persist=lambda *args: None)
+            self.assertCountEqual(requested, [sources.POLICY['NZD'], rbnz, link, boc, bls])
+            observed = load(root)
+            self.assertEqual(observed['calendar:RBNZ']['failure'],
+                             {'reason': 'timeout', 'retryable': True, 'stage': 'linked'})
+            self.assertEqual(observed['calendar:BLS']['failure'],
+                             {'reason': 'http', 'http_status': 403, 'retryable': False, 'stage': 'primary'})
+            self.assertEqual(observed['policy:NZD']['failure']['reason'], 'invalid_response')
+            self.assertNotIn('sensitive', (root / PATH).read_text())
+            requested.clear()
+            prepare(root, clock=lambda: now + RETRY_DELAY - 1, fetch=fetch,
+                    persist=lambda *args: self.fail('early write'))
+            self.assertEqual(requested, [])
+            prepare(root, clock=lambda: now + RETRY_DELAY, fetch=fetch, persist=lambda *args: None)
+            self.assertEqual(requested, [boc])
+            self.assertEqual(load(root)['calendar:BoC']['attempt_count'], 2)
+            prepare(root, clock=lambda: now + 2 * RETRY_DELAY, fetch=fetch,
+                    persist=lambda *args: self.fail('third attempt'))
+            self.assertEqual(requested, [boc])

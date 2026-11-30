@@ -4,18 +4,26 @@
 
 The existing private opt-in enables the official-source reader on the existing
 collection runs. The first eligible run per UTC day attempts each source once.
+Only a transport failure, timeout, or HTTP 408/500/502/503/504 without
+`Retry-After` can be retried once in a later normal run on the same UTC day,
+after at least 30 minutes. Pre-diagnostic failures can be retried once that day
+to recover or classify them. No additional run is started. A successful source
+does not get fetched again that day.
 No key is sent and the old Finance Calendar endpoints receive no requests.
 Finance Calendar input and receipt files remain readable for historical use.
 The old private switch is retained so the replacement respects the same opt-in;
 its historical two-request field does not describe the official-source budget.
 
-The daily maximum is 21 HTTPS requests: 18 fixed indexes or feeds, up to two
+The first pass makes at most 21 HTTPS requests: 18 fixed indexes or feeds, up to two
 SNB calendar files across a year boundary, and one RBNZ schedule linked from its
 official index. An ECB previous-year lookup is possible in January instead of
 a cross-year SNB lookup. Requests have bounded bodies and timeouts and do not
-follow redirects. Only normalized data and per-source acquisition status are
-saved in the private data checkout. Failure keeps the last success and its
-clock. Samples from failed sources are identified as saved references.
+follow redirects. The absolute daily maximum including retries is 42 requests.
+Failure records keep the attempt clock, fixed failure category, HTTP status
+when available and whether the primary or linked request failed. These records
+are private and contain no raw error pages or exception text. Failure keeps the
+last success and its clock. Samples from failed sources are identified as saved
+references.
 
 BIS WS_CBPOL reports daily observations and is ordinarily released around
 mid-week. The observation date is separate from the actual download clock.
