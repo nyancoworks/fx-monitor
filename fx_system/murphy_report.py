@@ -48,6 +48,8 @@ def _strength(record):
 
 def _fundamentals(record, *, delivery_details=False):
     context = record.get('economic_calendar_context', {})
+    if delivery_details and 'official' in context:
+        return _official_fundamentals(context['official'], record['pair'])
     pair = record['pair']
     currencies = (pair[:3], pair[3:])
     facts = context.get('policy_reference', {}).get('facts', [])
@@ -94,6 +96,48 @@ def _fundamentals(record, *, delivery_details=False):
             age = '今回取得不可｜' + age
     return ('／'.join(policies) + f'｜{diff}｜{relation}\n'
             f'  {events_text or "関連する保存予定未確認"}｜{risk}｜{age}')
+
+
+def _official_fundamentals(official, pair):
+    label = {'saved': '取得済み', 'unavailable': '今回取得失敗', 'unverified': '今回取得未確認'}
+
+    def acquisition(value):
+        status = '今回取得未確認' if official.get('refresh_failed') else label[value['status']]
+        observed = value.get('observed_at_utc')
+        return f'{status}・最終成功 {_clock(observed)}' if observed else status
+
+    lines = []
+    currencies = (pair[:3], pair[3:])
+    for currency in currencies:
+        rate, policy = official['rates'][currency], official['policy'][currency]
+        numeric = (f'{rate["value"]}%（観測日 {rate["date"]}、{rate["observation_age_days"]}日前）'
+                   if 'value' in rate else '未確認')
+        decision = f'{policy["date"]} 公表資料' if 'date' in policy else '公表資料未確認'
+        lines.append(f'{currency} {rate["instrument"]} {numeric}（BIS、{acquisition(rate)}）'
+                     f'／{policy["bank"]} {decision}（{acquisition(policy)}）')
+    difference = official.get('difference')
+    lines.append(f'{difference["date"]}の翌日物目標金利差（左−右）{difference["points"]}ポイント'
+                 if difference else '比較可能な金利差は未確認')
+    for currency in currencies:
+        seen = False
+        for name, calendar in official['calendars'].items():
+            if calendar['currency'] != currency:
+                continue
+            seen = True
+            clock = official['evaluated_at']
+            date_here = datetime.fromtimestamp(clock, timezone.utc).date().isoformat()
+            events = [e for e in calendar['events'] if
+                      (e['scheduled_at_utc'] > clock if e['scheduled_at_utc'] is not None else e['date'] >= date_here)]
+            if name == 'BoJ':
+                events.sort(key=lambda e: e['title'] != 'Statement on Monetary Policy')
+            dates = '／'.join(f'{e["title"]} {_event_clock(e, _clock)}'
+                            + (f'（出典 {e["timezone"]}）' if e['timezone'] else '') for e in events[:2])
+            lines.append(f'{currency} {name}公式日程 {dates or "直近の予定は未確認"}'
+                         f'（{acquisition(calendar)}、対象限定）')
+        if not seen:
+            lines.append(f'{currency} 公式発表予定は未確認')
+    lines.append('政策姿勢・テクニカル方向との関係・急変動リスクは未評価')
+    return '\n  '.join(lines)
 
 
 def _supplement(base):
@@ -202,6 +246,17 @@ def render(outlook, *, include_all=False, strength=None, previous=None, target=N
                 f'{currency} {strength["scores"][currency]:+.4f}' for currency in strength['ranking']))
     sections = {strategy: [] for strategy in LABELS}
     rows = outlook['strategy_assessments'] if include_all else selected(outlook)
+    official = [r['economic_calendar_context']['official'] for r in rows
+                if 'official' in r.get('economic_calendar_context', {})]
+    if delivery_details and official:
+        calendars = {name: item['url'] for context in official for name, item in context['calendars'].items()}
+        links = '・'.join(f'[{name}]({url})' for name, url in sorted(calendars.items()))
+        policies = {item['bank']: item['url'] for context in official
+                    for item in context['policy'].values() if 'url' in item}
+        statements = '・'.join(f'[{name}]({url})' for name, url in sorted(policies.items()))
+        lines.append('ファンダメンタルズ出典 [BIS政策金利](https://data.bis.org/topics/CBPOL)'
+                     + (f'｜政策公表 {statements}' if statements else '')
+                     + (f'｜公式日程 {links}' if links else ''))
     for record in rows:
         key = (record['pair'], record['strategy'])
         time_context = outlook.get('activate_time_context', {}).get(key[0])

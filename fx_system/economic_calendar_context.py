@@ -110,6 +110,17 @@ def enrich_outlook(outlook, calendar):
         }
         if isinstance(calendar, dict) and calendar.get('collection_reason') == 'provider_payment_required':
             assessment['economic_calendar_context']['collection_reason'] = 'provider_payment_required'
+        if isinstance(calendar, dict) and 'official' in calendar:
+            from .official_economic_collection import for_pair
+            try:
+                official = for_pair(calendar['official'], pair, clock)
+            except (TypeError, KeyError, AttributeError, ValueError, ArithmeticError):
+                official = for_pair({}, pair, clock)
+                official['refresh_failed'] = True
+            if calendar.get('official_refresh_failed'):
+                official['refresh_failed'] = True
+                official.pop('difference', None)
+            assessment['economic_calendar_context']['official'] = official
         if isinstance(calendar, dict) and isinstance(calendar.get('policy_reference'), dict):
             reference = calendar['policy_reference']
             # Keep only the two relevant currencies, even if calendar loading failed.

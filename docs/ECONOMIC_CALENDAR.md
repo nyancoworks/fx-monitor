@@ -1,6 +1,35 @@
 # Optional economic calendar context
 
-## Current authentication requirement (reviewed 2026-11-04 JST)
+## Public official sources in the normal private refresh
+
+The existing private opt-in enables the official-source reader on the existing
+collection runs. The first eligible run per UTC day attempts each source once.
+No key is sent and the old Finance Calendar endpoints receive no requests.
+Finance Calendar input and receipt files remain readable for historical use.
+The old private switch is retained so the replacement respects the same opt-in;
+its historical two-request field does not describe the official-source budget.
+
+The daily maximum is 21 HTTPS requests: 18 fixed indexes or feeds, up to two
+SNB calendar files across a year boundary, and one RBNZ schedule linked from its
+official index. An ECB previous-year lookup is possible in January instead of
+a cross-year SNB lookup. Requests have bounded bodies and timeouts and do not
+follow redirects. Only normalized data and per-source acquisition status are
+saved in the private data checkout. Failure keeps the last success and its
+clock. Samples from failed sources are identified as saved references.
+
+BIS WS_CBPOL reports daily observations and is ordinarily released around
+mid-week. The observation date is separate from the actual download clock.
+The card compares same-day overnight point targets only for AUD, CAD and NZD,
+within ten calendar days and when both series were obtained. The Fed range
+midpoint, the ECB deposit facility, BoJ's approximate guidance, SNB policy rate
+and UK Bank Rate remain individually labeled.
+
+Official decision links are reference material. Official calendars cover selected
+BLS and BoJ releases and central-bank dates. A publisher-local date without an
+explicit time is retained as a date. The live card shows bounded partial coverage
+and makes no inference of policy stance, impact or direction.
+
+## Historical Finance Calendar authentication requirement (2026-11-04 JST)
 
 Finance Calendar now requires a verified account and API key for programmatic
 requests: https://www.financecalendar.com/api/key/. Configure the existing

@@ -142,33 +142,21 @@ class CollectionTests(unittest.TestCase):
 
     def test_runtime_optin_and_provider_failure_do_not_change_core_32(self):
         with tempfile.TemporaryDirectory() as folder:
-            root=Path(folder);self.config(root);calls=[]
-            with patch('fx_system.economic_calendar_collection._get',self.fake_get(calls)), \
-                 patch('fx_system.economic_calendar_collection._persist'), \
-                 patch('fx_system.economic_calendar_collection.time.time',return_value=CLOCK):
-                # Clock injection for this helper is tested on prepare_calendar;
-                # here run acquisition with a stable synthetic wrapper.
-                from fx_system import economic_calendar_collection as collection
-                def prepare(r,*,run_id):
-                    return prepare_calendar(r,run_id=run_id,clock=lambda:CLOCK,get=self.fake_get(calls),persist=lambda *a:None)
-                with patch.object(collection,'prepare_calendar',side_effect=prepare):
-                    env=prepare_optional_calendar(root,'123',{'FX_DATA_ROOT':str(root)})
-            self.assertEqual(env['FX_ECONOMIC_CALENDAR_SAVED_ENABLED'],'true')
-            self.assertEqual(len(calls),2)
-            with patch.dict(os.environ,env,clear=True):
-                outlook=build_outlook_with_saved_calendar({}, {}, evaluated_at=CLOCK)
-            self.assertEqual(validate_strategy_snapshot({'evaluated_at':CLOCK,'scheduled_outlook':outlook}),[])
-            self.assertEqual(restore_generation(pack_generation(outlook['rows'],evaluated_at=CLOCK))['rows'],outlook['rows'])
-            old=build_murphy_outlook({}, {}, evaluated_at=CLOCK)
-            for a,b in zip(old['strategy_assessments'],outlook['strategy_assessments']):
-                b=dict(b); context=b.pop('economic_calendar_context');self.assertEqual(a,b)
-                self.assertEqual(context['collection_status'],'saved')
-            with patch('fx_system.economic_calendar_collection.prepare_calendar',side_effect=OSError('PRIVATE')):
-                env=prepare_optional_calendar(root,'124',{'FX_DATA_ROOT':str(root)})
-            self.assertEqual(env['FX_ECONOMIC_CALENDAR_COLLECTION_STATUS'],'unavailable')
-            with patch.dict(os.environ,env,clear=True):
-                failed=build_outlook_with_saved_calendar({}, {}, evaluated_at=CLOCK+10)
-            self.assertEqual(failed['strategy_assessments'][0]['economic_calendar_context']['acquisition_age_seconds'],10)
+            root = Path(folder)
+            self.config(root)
+            with patch('fx_system.economic_calendar_collection.prepare_calendar') as retired, \
+                 patch('fx_system.official_economic_collection.prepare', side_effect=OSError('PRIVATE')):
+                env = prepare_optional_calendar(root, '123', {'FX_DATA_ROOT': str(root)})
+            retired.assert_not_called()
+            self.assertEqual(env['FX_OFFICIAL_ECONOMIC_REFRESH_FAILED'], 'true')
+            with patch.dict(os.environ, env, clear=True):
+                outlook = build_outlook_with_saved_calendar({}, {}, evaluated_at=CLOCK)
+            self.assertEqual(validate_strategy_snapshot({'evaluated_at': CLOCK, 'scheduled_outlook': outlook}), [])
+            old = build_murphy_outlook({}, {}, evaluated_at=CLOCK)
+            for before, after in zip(old['strategy_assessments'], outlook['strategy_assessments']):
+                after = dict(after)
+                self.assertTrue(after.pop('economic_calendar_context')['official']['refresh_failed'])
+                self.assertEqual(before, after)
 
     def test_payment_required_is_reported_without_replacing_the_saved_calendar(self):
         from fx_system.murphy_report import _fundamentals
@@ -184,8 +172,9 @@ class CollectionTests(unittest.TestCase):
                                       persist=lambda *args: None)
             self.assertEqual(result['reason'], 'provider_payment_required')
             self.assertEqual((root / RELATIVE_PATH).read_bytes(), saved)
-            with patch('fx_system.economic_calendar_collection.prepare_calendar', return_value=result):
-                env = prepare_optional_calendar(root, '124', {'FX_DATA_ROOT': str(root)})
+            env = {'FX_DATA_ROOT': str(root), 'FX_ECONOMIC_CALENDAR_SAVED_ENABLED': 'true',
+                   'FX_ECONOMIC_CALENDAR_COLLECTION_STATUS': 'unavailable',
+                   'FX_ECONOMIC_CALENDAR_COLLECTION_REASON': result['reason']}
             with patch.dict(os.environ, env, clear=True):
                 outlook = build_outlook_with_saved_calendar({}, {}, evaluated_at=CLOCK+10)
             record = outlook['strategy_assessments'][0]
@@ -202,14 +191,14 @@ class CollectionTests(unittest.TestCase):
             env={'GITHUB_RUN_ID':'123','GITHUB_SHA':'a'*40,
                  'GITHUB_REPOSITORY':runtime.CODE_REPOSITORY,'GITHUB_REF':'refs/heads/main'}
             def refresh(command,*,env,**kwargs):
-                self.assertEqual(env['FX_ECONOMIC_CALENDAR_COLLECTION_STATUS'],'unavailable')
+                self.assertEqual(env['FX_OFFICIAL_ECONOMIC_REFRESH_FAILED'],'true')
                 self.assertEqual(env['FX_ECONOMIC_CALENDAR_SAVED_ENABLED'],'true')
                 return 0
             output=io.StringIO()
             with patch.dict(os.environ,env,clear=True), patch.object(sys,'argv',['runner','refresh','--state',str(root)]), \
                  patch.object(runtime,'private_root',return_value=root), patch.object(runtime,'verify_ready'), \
                  patch('fx_system.economic_calendar_collection.collection_enabled',return_value=True), \
-                 patch('fx_system.economic_calendar_collection.prepare_calendar',side_effect=OSError('SYNTHETIC_PRIVATE_ERROR')), \
+                 patch('fx_system.official_economic_collection.prepare',side_effect=OSError('SYNTHETIC_PRIVATE_ERROR')), \
                  patch.object(runtime,'run_private',side_effect=refresh), contextlib.redirect_stdout(output):
                 self.assertEqual(runtime.main(),0)
             self.assertEqual(output.getvalue(),'FX_STAGE refresh success\n')

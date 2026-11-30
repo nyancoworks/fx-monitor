@@ -64,6 +64,12 @@ def configured_calendar(*, evaluated_at):
     root = os.environ.get('FX_DATA_ROOT')
     if not root:
         return _unavailable('private_location_required')
+    if os.environ.get('FX_OFFICIAL_ECONOMIC_ENABLED') == 'true':
+        from .official_economic_collection import load
+        result = _unavailable('official_calendar_is_partial')
+        result['official'] = load(root)
+        result['official_refresh_failed'] = os.environ.get('FX_OFFICIAL_ECONOMIC_REFRESH_FAILED') == 'true'
+        return result
     result = load_saved_calendar(root, evaluated_at=evaluated_at)
     from .saved_economic_policy import load_saved_policy
     policy = load_saved_policy(root, evaluated_at=evaluated_at)

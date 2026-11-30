@@ -110,21 +110,20 @@ def run_private(command, *, root, log, env, timeout=720):
 
 def prepare_optional_calendar(root, run_id, env):
     """Optional provider failure must not stop the existing FX refresh."""
-    from .economic_calendar_collection import collection_enabled, prepare_calendar
+    from .economic_calendar_collection import collection_enabled
+    from .official_economic_collection import prepare
     try:
         enabled = collection_enabled(root)
     except Exception:
         return env
     if not enabled:
         return env
-    env = {**env, 'FX_ECONOMIC_CALENDAR_SAVED_ENABLED': 'true'}
+    env = {**env, 'FX_ECONOMIC_CALENDAR_SAVED_ENABLED': 'true',
+           'FX_OFFICIAL_ECONOMIC_ENABLED': 'true'}
     try:
-        outcome = prepare_calendar(root, run_id=run_id)
-        env['FX_ECONOMIC_CALENDAR_COLLECTION_STATUS'] = outcome['status']
-        if outcome.get('reason') == 'provider_payment_required':
-            env['FX_ECONOMIC_CALENDAR_COLLECTION_REASON'] = 'provider_payment_required'
+        prepare(root)
     except Exception:
-        env['FX_ECONOMIC_CALENDAR_COLLECTION_STATUS'] = 'unavailable'
+        env['FX_OFFICIAL_ECONOMIC_REFRESH_FAILED'] = 'true'
     return env
 
 
