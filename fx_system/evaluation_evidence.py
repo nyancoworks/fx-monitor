@@ -47,9 +47,17 @@ def write_evidence(root, snapshot, source, blob):
     events = []
     for row in rows:
         data = snapshot['pairs'][row['pair']].get('decision_data', {})
-        advance(state['slots'], events, row, data, clock)
+        advance(state['slots'], events, row, data, clock,
+                previous_clock=state['clock'], price_reference=blob)
     batch = {'schema': VERSION, 'source': source, 'snapshot_blob': blob,
-             'previous': state['hash'], 'events': events}
+             'previous': state['hash'], 'events': events,
+             'evaluation_basis': {
+                 'theoretical': 'completed_ohlc_assumed_available_at_close',
+                 'operational_replay': 'requires_contemporaneous_receipt',
+                 'forward_analysis': 'snapshot_signal_simulated_price_path',
+                 'forward_delivery': 'unverified', 'delivered_at': None,
+                 'observed_at': clock, 'price_reference': blob,
+                 'execution_proven': False, 'measured_cost': None}}
     raw = encode(batch)
     month = datetime.fromtimestamp(clock, timezone.utc).strftime('%Y-%m')
     shard = f'{PREFIX}/{month}/{clock}.json'
@@ -68,7 +76,7 @@ def write_evidence(root, snapshot, source, blob):
                               'net_tree_bytes': len(raw) + len(state_bytes) - old_size}
 
 
-def advance(slots, events, row, data, clock):
+def advance(slots, events, row, data, clock, *, previous_clock=0, price_reference=None):
     slot = row['pair'] + '/' + row['strategy']
     s = slots.setdefault(slot, {})
     direction = row['direction']
@@ -89,7 +97,8 @@ def advance(slots, events, row, data, clock):
         events.append({'id': s['id'], 'slot': slot, 'event': kind, **details})
 
     if s.get('status') == 'open':
-        track(s, emit, data, main, timing, clock)
+        track(s, emit, data, main, timing, clock,
+              previous_clock=previous_clock, price_reference=price_reference)
         if s['status'] == 'open':
             return
     if row['assessment'] == 'evaluation_pending':
@@ -123,7 +132,7 @@ def advance(slots, events, row, data, clock):
              costs={'observed': None, 'assumed': None})
 
 
-def track(state, emit, data, main, timing, clock):
+def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_reference=None):
     raw = {b['timestamp']: b for b in data.get('raw', {}).get('m5', [])}
     provenance = data.get('provenance', {})
     sign = 1 if state['direction'] == 'long' else -1
@@ -138,13 +147,25 @@ def track(state, emit, data, main, timing, clock):
                 state.update(status='closed', ended=clock)
             return
         bar = raw[stamp]
+        observation = data.get('m5_observations', {}).get(str(stamp), {})
+        received = observation.get('received_at')
+        price_evidence = {
+            'snapshot_blob': price_reference, 'bar_start': stamp, 'bar_close': stamp+300,
+            'observed_at': clock, 'received_at': received,
+            'observation_kind': observation.get('kind', 'unknown'),
+            'prior_analysis_eligible_bar': stamp+300 <= previous_clock,
+            'execution_availability': 'unverified',
+        }
         if state['entry'] is None:
             state['entry'] = bar['open']
-            emit('simulated_entry', price=bar['open'], at=stamp)
+            emit('simulated_entry', price=bar['open'], at=stamp, price_evidence=price_evidence)
         favorable = bar['high' if sign == 1 else 'low']
         adverse = bar['low' if sign == 1 else 'high']
-        state['mfe'] = max(state['mfe'], sign*(favorable-state['entry']))
-        state['mae'] = max(state['mae'], sign*(state['entry']-adverse))
+        for metric, excursion in (('mfe', sign*(favorable-state['entry'])),
+                                  ('mae', sign*(state['entry']-adverse))):
+            if excursion > state[metric]:
+                state[metric] = excursion
+                state[f'{metric}_evidence'] = price_evidence
         effective = stamp >= state.get('action_from', 0)
         research_stop = state['research_stop'] if effective else state.get('prior_stop', state['stop'])
         for model, stop in (('baseline', state['stop']), ('candidate', research_stop)):
@@ -163,7 +184,8 @@ def track(state, emit, data, main, timing, clock):
                 emit('exit', model=model, reason=reason, at=stamp+300, price=price,
                      gross_price_delta=sign*(price-state['entry']),
                      mfe=state['mfe'], mae=state['mae'],
-                     includes_exit_bar_range=True, costs=None)
+                     includes_exit_bar_range=True, costs=None, price_evidence=price_evidence,
+                     mfe_evidence=state.get('mfe_evidence'), mae_evidence=state.get('mae_evidence'))
         state['cursor'] = stamp+300
         if state['baseline'] != 'open' and state['candidate'] != 'open':
             state.update(status='closed', ended=stamp+300)
