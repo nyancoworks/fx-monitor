@@ -68,7 +68,8 @@ def build_diagnostics(snapshot_bytes, source, *, validation_log='', returncode=N
             'acquisition': {tf: {k: v if type(v) in (int, bool, type(None)) else bounded(v)
                                 for k, v in acquisition.get(tf, {}).items() if k in allowed}
                             for tf in ('m5', 'h1')},
-            'sources': inventory}
+            'sources': inventory,
+            'closed_candle_freshness': quality.get('closed_candle_freshness', {})}
         health = data.get('standard_technical_health')
         if isinstance(health, dict):
             pairs[pair]['standard_technicals'] = {
