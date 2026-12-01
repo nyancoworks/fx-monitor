@@ -68,6 +68,7 @@ jobs:
         continue-on-error: true
         env:
           PYTHONPATH: ${{ github.workspace }}/code
+          FX_DATA_REPO_TOKEN: ${{ secrets.FX_DATA_REPO_TOKEN }}
         run: python -m fx_system.private_runtime snapshot --state "$GITHUB_WORKSPACE/private-state"
       - name: Save private history
         id: history
