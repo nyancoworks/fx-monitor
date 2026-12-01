@@ -40,6 +40,33 @@ class MurphyProfileTest(unittest.TestCase):
         cls.outlook = build_murphy_outlook(dict.fromkeys(PAIR_KEYS, cls.pair),
             dict.fromkeys(PAIR_KEYS, cls.quality), evaluated_at=CLOCK)
 
+    def test_latest_closed_mismatch_propagates_for_every_pair_and_timeframe(self):
+        baseline = self.outlook['strategy_assessments']
+        for pair in PAIR_KEYS:
+            for tf in SECONDS:
+                with self.subTest(pair=pair, timeframe=tf):
+                    quality = deepcopy(self.quality)
+                    quality['timeframes'][tf]['latest_closed_present'] = False
+                    observations = capture(self.pair, quality, CLOCK)
+                    rows = [
+                        assess(pair, row['strategy'], CLOCK, observations, {})
+                        if row['pair'] == pair else row for row in baseline
+                    ]
+                    candidates = selected({'strategy_assessments': rows})
+                    for before, after in zip(baseline, rows):
+                        if before['pair'] != pair:
+                            self.assertEqual(after, before)
+                        elif tf != 'w1':
+                            self.assertEqual(after['assessment'], 'evaluation_pending')
+                            self.assertIsNone(after['direction'])
+                            self.assertIsNone(after['price_plan']['current'])
+                            self.assertFalse(after['ready_to_consider'])
+                            self.assertNotIn(after, candidates)
+                        else:
+                            self.assertEqual(after['assessment'], before['assessment'])
+                            if after['strategy'] == 'swing':
+                                self.assertEqual(after['murphy_inputs']['w1']['status'], 'unverified')
+
     def test_production_without_pair_inputs_stays_on_murphy_profile(self):
         from unittest.mock import patch
 
