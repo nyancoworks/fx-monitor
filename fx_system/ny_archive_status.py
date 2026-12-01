@@ -10,7 +10,8 @@ def annotate(snapshot, restored, persisted, *, restore_ok, save_ok):
         for key in ("status", "generation", "restored_ref", "persisted_ref",
                     "retained_bytes", "generation_root_sha256", "capacity_warning",
                     "active_partition", "partition_limit_bytes", "remaining_partition_bytes",
-                    "total_partition_bytes", "prepared_next_partition"):
+                    "total_partition_bytes", "prepared_next_partition", "object_count",
+                    "reserved_bytes", "compressed_bytes", "partition_count", "restore_elapsed_ms"):
             if key in result:
                 evidence[prefix + "_" + key] = result[key]
     snapshot["ny17_transport"] = evidence

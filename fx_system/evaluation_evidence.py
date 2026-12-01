@@ -1,0 +1,198 @@
+"""Private, append-only research evidence written with the existing snapshot."""
+import hashlib
+import json
+from datetime import datetime, timezone
+
+from .gap_recovery import open_slot
+from .monitor_pairs import PAIRS
+
+PREFIX = 'data/evaluation-evidence'
+VERSION = 'murphy_exit_research_v1'
+
+
+def encode(value):
+    return (json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+
+
+def digest(value):
+    return hashlib.sha256(encode(value)).hexdigest()
+
+
+def write_evidence(root, snapshot, source, blob):
+    clock = source['evaluated_at']
+    key_path = f'{PREFIX}/state.json'
+    directory = root / PREFIX
+    state_path = root / key_path
+    if directory.resolve() != directory or state_path.is_symlink():
+        raise ValueError('invalid evidence path')
+    state = {'clock': 0, 'hash': None, 'last': None, 'slots': {}}
+    if state_path.exists():
+        envelope = json.loads(state_path.read_bytes())
+        state = envelope['state']
+        if digest(state) != envelope['sha256']:
+            raise ValueError('invalid evaluation state hash')
+        previous = root / state['last']
+        if (previous.parent.parent != directory or previous.is_symlink()
+                or previous.parent.is_symlink()
+                or hashlib.sha256(previous.read_bytes()).hexdigest() != state['hash']):
+            raise ValueError('invalid evaluation event hash')
+    if clock == state['clock'] and state.get('snapshot_blob') == blob:
+        return [], {'status': 'unchanged', 'event_bytes': 0}
+    if clock <= state['clock']:
+        raise ValueError('stale or conflicting evaluation source')
+    rows = snapshot['scheduled_outlook']['strategy_assessments']
+    expected = {(p.replace('/', ''), s) for p in PAIRS for s in ('swing', 'daytrade')}
+    if len(rows) != 32 or {(r['pair'], r['strategy']) for r in rows} != expected:
+        raise ValueError('expected canonical 32 assessments')
+    events = []
+    for row in rows:
+        data = snapshot['pairs'][row['pair']].get('decision_data', {})
+        advance(state['slots'], events, row, data, clock)
+    batch = {'schema': VERSION, 'source': source, 'snapshot_blob': blob,
+             'previous': state['hash'], 'events': events}
+    raw = encode(batch)
+    month = datetime.fromtimestamp(clock, timezone.utc).strftime('%Y-%m')
+    shard = f'{PREFIX}/{month}/{clock}.json'
+    path = root / shard
+    if path.parent.is_symlink() or path.is_symlink() or path.exists():
+        raise ValueError('evaluation shard already exists')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new_state = dict(state, clock=clock, snapshot_blob=blob, last=shard,
+                     hash=hashlib.sha256(raw).hexdigest())
+    state_bytes = encode({'state': new_state, 'sha256': digest(new_state)})
+    old_size = state_path.stat().st_size if state_path.exists() else 0
+    path.write_bytes(raw)
+    state_path.write_bytes(state_bytes)
+    return [shard, key_path], {'status': 'saved', 'event_count': len(events),
+                              'event_bytes': len(raw), 'state_bytes': len(state_bytes),
+                              'net_tree_bytes': len(raw) + len(state_bytes) - old_size}
+
+
+def advance(slots, events, row, data, clock):
+    slot = row['pair'] + '/' + row['strategy']
+    s = slots.setdefault(slot, {})
+    direction = row['direction']
+    plan = row['price_plan']
+    context = row.get('currency_strength_context') or {}
+    strength = {key: context[key] for key in (
+        'relation', 'difference', 'lookback_h1_bars', 'end_closed_at',
+        'movement', 'comparison_priority') if key in context}
+    frames = row.get('murphy_inputs', {})
+    main = frames.get(row.get('reference_timeframe'), {})
+    timing = [frames.get(tf, {}) for tf in
+              (('h1', 'm15') if row['strategy'] == 'swing' else ('m15', 'm5'))]
+    latest_timing = max((f.get('closed_at', 0) for f in timing), default=0)
+    trigger = max((f.get('closed_at', 0) for f in timing
+                   if f.get('direction') == direction), default=0)
+
+    def emit(kind, **details):
+        events.append({'id': s['id'], 'slot': slot, 'event': kind, **details})
+
+    if s.get('status') == 'open':
+        track(s, emit, data, main, timing, clock)
+        if s['status'] == 'open':
+            return
+    if row['assessment'] == 'evaluation_pending':
+        return
+    if s.get('status') == 'waiting' and (direction != s['direction'] or
+            plan['status'] == 'stopped' or not direction or
+            (latest_timing > s['timing']
+             and not row['ready_to_consider'])):
+        emit('expired', reason='condition_invalidated')
+        s.update(status='closed', ended=clock)
+    if row['assessment'] != 'review' or not direction or plan['status'] == 'stopped':
+        return
+    if s.get('status') != 'waiting':
+        if s.get('ended', 0) and trigger <= s['ended']:
+            return
+        previous = s.get('id')
+        reentry = s.get('entry') is not None
+        s.clear()
+        s.update(id=digest([slot, direction, clock, row['method_version']]), status='waiting',
+                 direction=direction, timing=latest_timing)
+        emit('reentry' if reentry else 'detected', previous_id=previous,
+             grade=row['grade'], plan=plan, strength=strength,
+             method=row['method_version'])
+    if row['ready_to_consider'] and trigger:
+        s.update(status='open', cursor=(clock+299)//300*300, starting=clock,
+                 stop=plan['stop'], target=plan['target'], entry=None,
+                 main_closed=main.get('closed_at', 0), baseline='open', candidate='open',
+                 research_stop=plan['stop'], mfe=0, mae=0)
+        emit('confirmed', trigger_closed_at=trigger, grade=row['grade'], plan=plan,
+             strength=strength, simulated=True,
+             costs={'observed': None, 'assumed': None})
+
+
+def track(state, emit, data, main, timing, clock):
+    raw = {b['timestamp']: b for b in data.get('raw', {}).get('m5', [])}
+    provenance = data.get('provenance', {})
+    sign = 1 if state['direction'] == 'long' else -1
+    for stamp in range(state['cursor'], clock//300*300, 300):
+        if not open_slot(stamp):
+            state['cursor'] = stamp+300
+            continue
+        if stamp not in raw or provenance.get(f'm5:{stamp}') != 'Twelve Data':
+            if raw and stamp < min(raw):
+                emit('censored', reason='price_coverage_expired', at=stamp,
+                     mfe=state['mfe'], mae=state['mae'])
+                state.update(status='closed', ended=clock)
+            return
+        bar = raw[stamp]
+        if state['entry'] is None:
+            state['entry'] = bar['open']
+            emit('simulated_entry', price=bar['open'], at=stamp)
+        favorable = bar['high' if sign == 1 else 'low']
+        adverse = bar['low' if sign == 1 else 'high']
+        state['mfe'] = max(state['mfe'], sign*(favorable-state['entry']))
+        state['mae'] = max(state['mae'], sign*(state['entry']-adverse))
+        effective = stamp >= state.get('action_from', 0)
+        research_stop = state['research_stop'] if effective else state.get('prior_stop', state['stop'])
+        for model, stop in (('baseline', state['stop']), ('candidate', research_stop)):
+            if state[model] != 'open':
+                continue
+            reason = None
+            price = None
+            if sign*(adverse-stop) <= 0:
+                reason, price = 'stop_priority', min(stop, bar['open']) if sign == 1 else max(stop, bar['open'])
+            elif state['target'] is not None and sign*(favorable-state['target']) >= 0:
+                reason, price = 'target', state['target']
+            elif model == 'candidate' and effective and state.get('exit_pending'):
+                reason, price = 'confirmed_trend_exit', bar['open']
+            if reason:
+                state[model] = reason
+                emit('exit', model=model, reason=reason, at=stamp+300, price=price,
+                     gross_price_delta=sign*(price-state['entry']),
+                     mfe=state['mfe'], mae=state['mae'],
+                     includes_exit_bar_range=True, costs=None)
+        state['cursor'] = stamp+300
+        if state['baseline'] != 'open' and state['candidate'] != 'open':
+            state.update(status='closed', ended=stamp+300)
+            return
+    if (state['candidate'] != 'open' or main.get('status') != 'available'
+            or not state['main_closed'] < main['closed_at'] <= clock):
+        return
+    state['main_closed'] = main['closed_at']
+    close = main['close']
+    blue = main['span']['last']['blue']
+    one = main['bands']['1']['upper' if sign == 1 else 'lower']
+    if sign*(close-main['center']) <= 0 and sign*(close-blue) <= 0:
+        state.update(exit_pending=True, action_from=(clock+299)//300*300,
+                     prior_stop=state['research_stop'])
+        emit('trend_exit_confirmed', observed_at=clock, main_closed_at=main['closed_at'])
+    elif sign*(close-one) < 0 and state['entry'] is not None and sign*(close-state['entry']) > 0:
+        levels = [f['span']['last']['blue'] for f in timing if f.get('status') == 'available'
+                  and f['closed_at'] <= clock]
+        for level in sorted(levels, reverse=sign == 1):
+            if sign*(level-state['research_stop']) > 0 and sign*(close-level) > 0:
+                state.update(research_stop=level, prior_stop=state['research_stop'],
+                             action_from=(clock+299)//300*300)
+                emit('protection', stop=level, observed_at=clock, main_closed_at=main['closed_at'])
+                break
+    else:
+        lag = main['span']['last'].get('lag_candle')
+        holding = (sign*(close-one) >= 0 and sign*(close-blue) >= 0
+                   and lag == ('above' if sign == 1 else 'below'))
+        if holding != state.get('holding'):
+            state['holding'] = holding
+            emit('hold_review', supported=holding, observed_at=clock,
+                 main_closed_at=main['closed_at'], lag_candle=lag)

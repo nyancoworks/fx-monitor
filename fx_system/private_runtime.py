@@ -153,6 +153,29 @@ def command(stage, root, run_id, source_commit):
     return commands[stage]
 
 
+
+def repository_size_kib():
+    token = os.getenv('FX_DATA_REPO_TOKEN')
+    if not token:
+        return None
+    from .acceptance_target import enabled
+    if enabled():
+        return None
+    import requests
+    try:
+        response = requests.get('https://api.github.com/repos/' + DATA_REPOSITORY,
+                                headers={'Authorization': 'Bearer ' + token},
+                                timeout=(3, 5), allow_redirects=False)
+        if response.status_code == 200:
+            info = response.json()
+            if (info.get('full_name') == DATA_REPOSITORY and info.get('private') is True
+                    and type(info.get('size')) is int and info['size'] >= 0):
+                return info['size']
+    except (requests.RequestException, ValueError, AttributeError):
+        pass
+    return None
+
+
 def save_snapshot(root, run_id, source_commit):
     from .strength_export import build_strength_export
     from .strategy_report_export import build_strategy_report_export
@@ -222,6 +245,28 @@ def save_snapshot(root, run_id, source_commit):
         returncode = json.loads((logs/'validate.status.json').read_bytes()).get('returncode')
     diagnostic = build_diagnostics(snapshot_bytes, source, validation_log=report,
                                    returncode=returncode, env=os.environ)
+    diagnostic_view = json.loads(diagnostic)
+    evidence_paths = []
+    if diagnostic_view['validation']['passed']:
+        from .evaluation_evidence import write_evidence
+        try:
+            evidence_paths, evidence = write_evidence(
+                root, snapshot, source, strategy_report['snapshot_git_blob_sha'])
+        except (ValueError, KeyError, TypeError, OSError):
+            evidence = {'status': 'unavailable'}
+    else:
+        evidence = {'status': 'snapshot_unverified'}
+    diagnostic_view['evaluation_evidence'] = evidence
+    try:
+        sizes = dict(line.split(': ', 1) for line in git(root, 'count-objects', '-v').splitlines()
+                     if ': ' in line)
+        diagnostic_view['git_checkout'] = {
+            'object_storage_kib': int(sizes['size']) + int(sizes['size-pack']),
+            'shallow': git(root, 'rev-parse', '--is-shallow-repository') == 'true'}
+    except (PrivateGitError, KeyError, ValueError):
+        pass
+    diagnostic_view['git_repository_size_kib'] = repository_size_kib()
+    diagnostic = json.dumps(diagnostic_view, sort_keys=True).encode()
     (root/'data/run-diagnostics.json').write_bytes(diagnostic)
     (root/'data/run-diagnostics.json').chmod(0o600)
     delivery = build_delivery_report(task_report, json.loads(diagnostic))
@@ -255,6 +300,7 @@ def save_snapshot(root, run_id, source_commit):
                     'data/report-slot.json', 'data/task-report.json', 'data/delivery-report.json']
     if history_path.exists():
         staged_paths.append('data/time-history.json')
+    staged_paths.extend(evidence_paths)
     git(root, 'add', '--', *staged_paths)
     staged = git(root, 'diff', '--cached', '--name-only').splitlines()
     if not set(staged) <= set(staged_paths):
