@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import os
 import tempfile
+from time import monotonic
 from pathlib import Path
 
 from .git_generation import GitGeneration, GitReader
@@ -73,12 +74,14 @@ def install(store, transport, head):
 
 
 def restore(directory, store, transport):
+    started = monotonic()
     head = transport.fetch()
     if head is None:
         raise ValueError("published NY17 archive is required")
     install(store, transport, head)
     atomically_write(directory / ".partitioned-base", head.encode())
-    return receipt(store, "restored", head)
+    return {**receipt(store, "restored", head),
+            "restore_elapsed_ms": round((monotonic()-started)*1000)}
 
 
 def receipt(store, status, head):
@@ -87,7 +90,11 @@ def receipt(store, status, head):
         raise ValueError("unsupported candidate format; expected pair-scoped roots")
     partitions = store.db.execute("SELECT id,used FROM partitions ORDER BY id").fetchall()
     active, used = max((number, size) for number, size in partitions if size or number == 0)
-    return {"status": status, "generation": generation, "generation_root_sha256": root,
+    count = store.db.execute("SELECT COUNT(*) FROM objects").fetchone()[0]
+    reserve = count * OBJECT_RESERVE
+    return {"object_count": count, "reserved_bytes": reserve,
+            "compressed_bytes": sum(size for _, size in partitions)-reserve,
+            "partition_count": len(partitions), "status": status, "generation": generation, "generation_root_sha256": root,
             "restored_ref" if status == "restored" else "persisted_ref": head,
             "retained_bytes": used, "capacity_warning": used >= store.prepare,
             "active_partition": active, "partition_limit_bytes": store.limit,
