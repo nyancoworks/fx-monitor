@@ -98,7 +98,9 @@ def build_diagnostics(snapshot_bytes, source, *, validation_log='', returncode=N
     if isinstance(transport, dict):
         capacity = {key: transport[key] for key in (
             'save_active_partition', 'save_partition_limit_bytes', 'save_remaining_partition_bytes',
-            'save_total_partition_bytes', 'save_prepared_next_partition', 'save_capacity_warning')
+            'save_total_partition_bytes', 'save_prepared_next_partition', 'save_capacity_warning',
+            'save_object_count', 'save_reserved_bytes', 'save_compressed_bytes',
+            'save_partition_count', 'restore_restore_elapsed_ms')
             if type(transport.get(key)) in (int, bool)}
         if capacity:
             result['ny17_capacity'] = capacity
