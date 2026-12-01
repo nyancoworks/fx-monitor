@@ -75,12 +75,18 @@ def evaluate_data(raw, provenance, now):
         if not checks[tf]["fresh"]:
             reasons.append(tf+": verified completed candles stale or missing")
     freshness={}
-    for tf in ("m5","h1","h4","d1"):
+    for tf in frames:
         expected=expected_h4(now) if tf=="h4" else expected_closed_timestamp(tf,now)
+        if tf=="w1":
+            today=dt.datetime.fromtimestamp(now,dt.timezone.utc).date()
+            monday=today-dt.timedelta(days=today.weekday()+7)
+            expected=int(dt.datetime.combine(monday,dt.time(),dt.timezone.utc).timestamp())
         actual=frames[tf][-1]["timestamp"] if frames[tf] else None
         present=actual==expected
         freshness[tf]={"expected_last_closed":expected,"actual_last":actual,"latest_closed_present":present}
-        if not present:
+        checks[tf]["latest_closed_present"]=present
+        checks[tf]["ok"] &= present
+        if not present and tf!="w1":
             reasons.append(tf+": latest verified closed candle missing")
     # Do not bridge holes in the most recent execution window.
     expected=freshness["m5"]["expected_last_closed"]
@@ -94,7 +100,7 @@ def evaluate_data(raw, provenance, now):
                  "missing_timestamps":missing,"seconds_since_expected_close":since_close}
     if missing==[expected] and 0<=since_close<=60:
         publication["state"]="possible_publication_delay_unconfirmed"
-    intraday_reasons=[r for r in reasons if r.startswith(("m5:","h1:","h4:"))]
+    intraday_reasons=[r for r in reasons if r.startswith(("m5:","m15:","h1:","h4:"))]
     return frames,{"ready":not reasons,"evaluated_at":now,"verified_source":SOURCE,
                    "intraday_monitoring_ready":not intraday_reasons,
                    "intraday_monitoring_reasons":intraday_reasons,
@@ -165,11 +171,18 @@ def apply_ny_quality(frames, quality, context, now):
         rows=frames[tf];enough=len(rows)>=MIN_BARS[tf]
         fresh=bool(rows) and (study["calendar_ready"] if tf=="d1" else now-rows[-1]["session_end_utc"]<=8*86400)
         quality["timeframes"][tf]={"count":len(rows),"required":MIN_BARS[tf],"enough":enough,"structure_sufficient":enough,"age_minutes":round((now-rows[-1]["session_end_utc"])/60,2) if rows else None,"fresh":fresh,"ok":enough and fresh and not blockers,"calendar":"America/New_York 17:00","last_timestamp":rows[-1]["timestamp"] if rows else None}
-    last=frames["d1"][-1]["timestamp"] if frames["d1"] else None
     from diagnostics.issue43_ny_shadow import latest_closed_date,close_utc,UTC
-    clock=dt.datetime.fromtimestamp(now,UTC)
-    expected=int(close_utc(latest_closed_date(clock)).timestamp())-86400
-    quality["closed_candle_freshness"]["d1"]={"expected_last_closed":expected,"actual_last":last,"latest_closed_present":last==expected,"calendar":"America/New_York 17:00"}
+    day=latest_closed_date(dt.datetime.fromtimestamp(now,UTC))
+    friday=day-dt.timedelta(days=(day.weekday()-4)%7)
+    for tf, session in (("d1",day),("w1",friday-dt.timedelta(days=4))):
+        expected=int(close_utc(session).timestamp())-86400
+        actual=frames[tf][-1]["timestamp"] if frames[tf] else None
+        present=actual==expected
+        quality["closed_candle_freshness"][tf]={"expected_last_closed":expected,"actual_last":actual,"latest_closed_present":present,"calendar":"America/New_York 17:00"}
+        quality["timeframes"][tf].update(latest_closed_present=present,
+                                         ok=quality["timeframes"][tf]["ok"] and present)
+        if tf=="d1" and not present:
+            reasons.append("d1: latest verified closed candle missing")
     reasons.extend("ny17: "+r for r in dict.fromkeys(blockers))
     diagnostic["blockers"]=list(dict.fromkeys(blockers))
     quality["reasons"]=reasons;quality["ready"]=not reasons

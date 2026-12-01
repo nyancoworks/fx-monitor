@@ -52,6 +52,8 @@ def fetch(session,key,pair,interval,limit,now):
     request_started_at=int(time.time())
     minute_quota=getattr(session,"_fx_minute_quota",None)
     response=session.get("https://api.twelvedata.com/time_series",params=params,timeout=(5,12))
+    received_at=int(time.time())
+    session._fx_response_received_at=received_at
     if minute_quota is not None:
         minute_quota.observe(response.headers,time.time(),time.monotonic())
     # Log quota headers without API keys, URLs or response bodies.
@@ -74,7 +76,6 @@ def fetch(session,key,pair,interval,limit,now):
             raise ProviderRateLimit("provider quota rejection",response=response)
         raise RuntimeError("provider error code "+str(payload.get("code","unknown")))
     seconds={"5min":300,"1h":3600,"1day":86400}[interval]
-    received_at=max(now,int(time.time()))
     from .provider_contract import observe_contract
     # Metadata evidence from the SAME response; no retry or additional request.
     print("PROVIDER_CONTRACT_OBSERVATION",json.dumps(observe_contract(payload,pair,interval,request_started_at,received_at)),flush=True)
@@ -82,8 +83,19 @@ def fetch(session,key,pair,interval,limit,now):
     capture(response, secret=key, pair=pair, interval=interval, outputsize=limit,
             started_at=request_started_at, received_at=received_at)
     if _NY_CAPTURE is not None and interval=="1h":
-        _NY_CAPTURE.check_payload(payload,pair,received_at)
-    return [r for r in (parse_row(x,seconds,received_at) for x in payload.get("values",[])) if r], response.headers.get("api-credits-request")
+        _NY_CAPTURE.check_payload(payload,pair,request_started_at)
+    return [r for r in (parse_row(x,seconds,request_started_at) for x in payload.get("values",[])) if r], response.headers.get("api-credits-request")
+
+def record_m5_observations(rows, previous, received_at, pending):
+    """Record direct response evidence for new or changed M5 prices."""
+    if received_at is None:
+        return {}
+    return {str(bar["timestamp"]): {
+        "received_at":received_at,
+        "kind":"revision" if bar["timestamp"] in previous else
+               "gap_recovery" if str(bar["timestamp"]) in pending else "new_observation",
+    } for bar in rows if previous.get(bar["timestamp"]) != bar}
+
 
 def missing_recent_m5(rows, now, count=12):
     """Missing completed M5 timestamps within the latest hour (active weekdays)."""
@@ -152,6 +164,7 @@ def _refresh(ny=None):
         from .new_pair_bootstrap import due, plan as bootstrap_plan, mark_attempt
         bootstrap=due(name,cached,os.getenv("FX_NEW_PAIR_H1_BOOTSTRAP")=="1")
         plan=bootstrap_plan(name,cached,request_plan(cached,provenance,now),bootstrap)
+        m5_observations={}
         acquisition={tf:{"priority":i+1,"attempted":False,"status":"cached"}
                      for i,(tf,_,_) in enumerate(plan)}
         for tf,provider,limit in plan:
@@ -207,6 +220,7 @@ def _refresh(ny=None):
                         if bootstrap and tf=="h1":mark_attempt(cached,request_now)
                         normal_limit = limit
                         limit = request_window(cached, tf, limit, request_now, RETAINED_BARS[tf])
+                        session._fx_response_received_at=None
                         rows,credit_header=fetch(session,key,pair,provider,limit,request_now)
                         if limit > normal_limit:
                             # Keep ordinary refresh semantics for the normal window.
@@ -226,6 +240,10 @@ def _refresh(ny=None):
                         budget["credits"]+=actual_credits-1
                         requests_this_minute+=1
                         merged={r["timestamp"]:r for r in cached.get(tf,[])}
+                        if tf=="m5":
+                            m5_observations=record_m5_observations(
+                                rows,merged,session._fx_response_received_at,
+                                cached["gap_recovery_v1"]["m5"]["pending"])
                         merged.update({r["timestamp"]:r for r in rows})
                         provenance=record(provenance,tf,rows,'Twelve Data')
                         raw[tf]=sorted(merged.values(),key=lambda r:r["timestamp"])[-RETAINED_BARS[tf]:]
@@ -331,7 +349,7 @@ def _refresh(ny=None):
         evaluation_now=int(time.time())
         frames={"m5":raw["m5"],"m15":aggregate(raw["m5"],300,900),"h1":raw["h1"],"h4":aggregate_h4(raw["h1"]),"d1":[],"w1":[]}
         result["pairs"][name]={tf:{"candles":rows[-100:],"quality":assess(rows,tf,evaluation_now)} for tf,rows in frames.items()}
-        result["pairs"][name]["decision_data"]={"raw":{tf:raw[tf] for tf in ("m5","h1","d1")},"provenance":cached['bar_provenance']}
+        result["pairs"][name]["decision_data"]={"raw":{tf:raw[tf] for tf in ("m5","h1","d1")},"provenance":cached['bar_provenance'], "m5_observations":m5_observations}
         _,decision_quality=evaluate_pair(result["pairs"][name],int(time.time()))
         result["pairs"][name]["decision_quality"]=decision_quality
         result["pairs"][name]["acquisition"]=acquisition
@@ -387,12 +405,17 @@ def _refresh(ny=None):
             request_at=int(time.time())
             pair=next(p for p in PAIRS if p.replace("/","")==name)
             minute_quota.reserve(time.monotonic())
+            session._fx_response_received_at=None
             rows,credit_header=fetch(session,key,pair,"5min",288,request_at)
             try:actual_credits=max(1,int(credit_header))
             except (ValueError,TypeError):actual_credits=1
             budget["credits"]+=actual_credits-1
             raw=data["decision_data"]["raw"]
             merged={b["timestamp"]:b for b in raw["m5"]}
+            observed=data["decision_data"]["m5_observations"]
+            observed.update(record_m5_observations(
+                rows,merged,session._fx_response_received_at,
+                cache[name]["gap_recovery_v1"]["m5"]["pending"]))
             merged.update({b["timestamp"]:b for b in rows})
             raw["m5"]=sorted(merged.values(),key=lambda b:b["timestamp"])[-RETAINED_BARS['m5']:]
             cache[name]["m5"]=raw["m5"]

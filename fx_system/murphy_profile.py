@@ -16,6 +16,8 @@ TREND = {'gradual_trend', 'trend', 'expanding_trend'}
 
 
 def observation(frame, tf, clock, quality):
+    if quality.get('latest_closed_present') is False:
+        return {'status': 'unverified', 'latest_closed_missing': True}
     closed = frame.get('closed_at')
     if (quality.get('ok') is not True or frame.get('verified') is not True
             or frame.get('status') != 'available' or frame.get('timeframe') != tf
@@ -53,7 +55,7 @@ def assess(pair, strategy, clock, inputs, strength):
     # M5 is a price observation only for swing, whose timing remains H1/M15.
     if strategy == 'swing':
         context['m5'] = {key: value for key, value in inputs['m5'].items()
-                         if key in ('closed_at', 'close', 'status')}
+                         if key in ('closed_at', 'close', 'status', 'latest_closed_missing')}
     return refresh({
         'method_version': METHOD, 'pair': pair, 'strategy': strategy, 'evaluated_at': clock,
         'murphy_inputs': context, 'currency_strength_context': deepcopy(strength) or {},
@@ -148,6 +150,13 @@ def refresh(record):
                 reason += '。上位足逆行 ' + '・'.join(opposed)
         elif base.get('sb_phase') == 'transition':
             reason = condition = '転換の方向確認待ち'
+
+    missing = [tf.upper() for tf in frames if tf != 'w1' and frames[tf].get('latest_closed_missing')]
+    if missing:
+        state, grade, direction, ready = 'evaluation_pending', None, None, False
+        reason = condition = '最新確定足未確認 ' + '・'.join(missing)
+        plan = dict.fromkeys(plan)
+        plan['status'] = 'unavailable'
 
     record.update(reference_timeframe=base_tf, trigger_timeframe=timing_tf,
                   assessment=state, grade=grade, direction=direction, grade_reason=reason,

@@ -308,6 +308,8 @@ def task_report(report, strength, slot, continuity, outlook):
     # Stored strategy exports verify their original text on restore.
     body, sections = render(outlook, strength=scores, previous=previous, target=target,
                             delivery_details=True)
+    body = body.replace(f'（{_clock(outlook["evaluated_at"])}保存）',
+                        f'（分析 {_clock(outlook["evaluated_at"])}）', 1)
     caution = _concentration(selected(outlook))
     if caution:
         annotated = body + '\n\n**掲載候補の集中（条件待ちを含む）** ' + caution
