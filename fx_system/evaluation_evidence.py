@@ -81,6 +81,7 @@ def advance(slots, events, row, data, clock):
     main = frames.get(row.get('reference_timeframe'), {})
     timing = [frames.get(tf, {}) for tf in
               (('h1', 'm15') if row['strategy'] == 'swing' else ('m15', 'm5'))]
+    latest_timing = max((f.get('closed_at', 0) for f in timing), default=0)
     trigger = max((f.get('closed_at', 0) for f in timing
                    if f.get('direction') == direction), default=0)
 
@@ -95,7 +96,7 @@ def advance(slots, events, row, data, clock):
         return
     if s.get('status') == 'waiting' and (direction != s['direction'] or
             plan['status'] == 'stopped' or not direction or
-            (max((f.get('closed_at', 0) for f in timing), default=0) > s['timing']
+            (latest_timing > s['timing']
              and not row['ready_to_consider'])):
         emit('expired', reason='condition_invalidated')
         s.update(status='closed', ended=clock)
@@ -105,10 +106,11 @@ def advance(slots, events, row, data, clock):
         if s.get('ended', 0) and trigger <= s['ended']:
             return
         previous = s.get('id')
+        reentry = s.get('entry') is not None
         s.clear()
         s.update(id=digest([slot, direction, clock, row['method_version']]), status='waiting',
-                 direction=direction, timing=trigger)
-        emit('reentry' if previous else 'detected', previous_id=previous,
+                 direction=direction, timing=latest_timing)
+        emit('reentry' if reentry else 'detected', previous_id=previous,
              grade=row['grade'], plan=plan, strength=strength,
              method=row['method_version'])
     if row['ready_to_consider'] and trigger:
