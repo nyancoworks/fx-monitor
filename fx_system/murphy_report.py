@@ -1,4 +1,5 @@
 """Render Issue #124 cards using only same-generation saved evidence."""
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import re
 
@@ -270,6 +271,30 @@ def render(outlook, *, include_all=False, strength=None, previous=None, target=N
     return '\n\n'.join(lines), sections
 
 
+def _concentration(rows):
+    """Describe candidate exposure by currency without estimating position size."""
+    exposures = Counter()
+    pairs = Counter()
+    for row in rows:
+        base, quote = row['pair'][:3], row['pair'][3:]
+        side = row['direction']
+        if side not in ('long', 'short'):
+            continue
+        opposite = 'short' if side == 'long' else 'long'
+        exposures.update(((base, side), (quote, opposite)))
+        pairs[row['pair']] += 1
+    clustered = [f"{currency}{'買い' if side == 'long' else '売り'} {count}件"
+                 for (currency, side), count in sorted(exposures.items(),
+                     key=lambda item: (-item[1], item[0])) if count >= 2]
+    repeated = [f'{pair[:3]}/{pair[3:]}' for pair in sorted(pairs) if pairs[pair] > 1]
+    notes = []
+    if clustered:
+        notes.append('同方向の通貨偏り ' + '、'.join(clustered))
+    if repeated:
+        notes.append('両戦略で掲載 ' + '、'.join(repeated))
+    return '｜'.join(notes)
+
+
 def task_report(report, strength, slot, continuity, outlook):
     source, blob = report['source'], report['snapshot_git_blob_sha']
 
@@ -283,6 +308,11 @@ def task_report(report, strength, slot, continuity, outlook):
     # Stored strategy exports verify their original text on restore.
     body, sections = render(outlook, strength=scores, previous=previous, target=target,
                             delivery_details=True)
+    caution = _concentration(selected(outlook))
+    if caution:
+        annotated = body + '\n\n**掲載候補の集中（条件待ちを含む）** ' + caution
+        if len(annotated.encode('utf-8')) <= 16_000:
+            body = annotated
     return {'schema': 'saved_task_report_v1', 'source': source, 'snapshot_git_blob_sha': blob,
             'target_scheduled_for': target, 'assessment_counts': outlook['assessment_counts'],
             'status': 'saved', 'sections': sections, 'report_text': body}
