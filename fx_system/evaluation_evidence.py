@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from .gap_recovery import open_slot
 from .monitor_pairs import PAIRS
+from .murphy_shadow_entry import candidates
 
 PREFIX = 'data/evaluation-evidence'
 VERSION = 'murphy_exit_research_v1'
@@ -44,20 +45,29 @@ def write_evidence(root, snapshot, source, blob):
     expected = {(p.replace('/', ''), s) for p in PAIRS for s in ('swing', 'daytrade')}
     if len(rows) != 32 or {(r['pair'], r['strategy']) for r in rows} != expected:
         raise ValueError('expected canonical 32 assessments')
-    events = []
+    events, research_events = [], {}
+    research_slots = state.setdefault('entry_research_slots', {})
+    alignment = state.setdefault('entry_research_alignment', {})
     for row in rows:
         data = snapshot['pairs'][row['pair']].get('decision_data', {})
         advance(state['slots'], events, row, data, clock,
                 previous_clock=state['clock'], price_reference=blob)
+        for rule, comparison in candidates(row, alignment):
+            advance(research_slots.setdefault(rule, {}), research_events.setdefault(rule, []),
+                    comparison, data, clock, previous_clock=state['clock'], price_reference=blob,
+                    exit_research=False)
     batch = {'schema': VERSION, 'source': source, 'snapshot_blob': blob,
-             'previous': state['hash'], 'events': events,
+             'previous': state['hash'], 'events': events, 'isolated_entry_research': research_events,
              'evaluation_basis': {
                  'theoretical': 'completed_ohlc_assumed_available_at_close',
                  'operational_replay': 'requires_contemporaneous_receipt',
                  'forward_analysis': 'snapshot_signal_simulated_price_path',
                  'forward_delivery': 'unverified', 'delivered_at': None,
                  'observed_at': clock, 'price_reference': blob,
-                 'execution_proven': False, 'measured_cost': None}}
+                 'execution_proven': False, 'measured_cost': None,
+                 'simulation_revision': 'positive_initial_risk_v2',
+                 'intrabar_policy': 'entry_at_open_stop_before_target_if_both_touched',
+                 'open_valuation': 'last_verified_closed_m5_on_contiguous_path'}}
     raw = encode(batch)
     month = datetime.fromtimestamp(clock, timezone.utc).strftime('%Y-%m')
     shard = f'{PREFIX}/{month}/{clock}.json'
@@ -76,7 +86,8 @@ def write_evidence(root, snapshot, source, blob):
                               'net_tree_bytes': len(raw) + len(state_bytes) - old_size}
 
 
-def advance(slots, events, row, data, clock, *, previous_clock=0, price_reference=None):
+def advance(slots, events, row, data, clock, *, previous_clock=0, price_reference=None,
+            exit_research=True):
     slot = row['pair'] + '/' + row['strategy']
     s = slots.setdefault(slot, {})
     direction = row['direction']
@@ -98,7 +109,8 @@ def advance(slots, events, row, data, clock, *, previous_clock=0, price_referenc
 
     if s.get('status') == 'open':
         track(s, emit, data, main, timing, clock,
-              previous_clock=previous_clock, price_reference=price_reference)
+              previous_clock=previous_clock, price_reference=price_reference,
+              pip=.01 if row['pair'].endswith('JPY') else .0001)
         if s['status'] == 'open':
             return
     if row['assessment'] == 'evaluation_pending':
@@ -125,17 +137,33 @@ def advance(slots, events, row, data, clock, *, previous_clock=0, price_referenc
     if row['ready_to_consider'] and trigger:
         s.update(status='open', cursor=(clock+299)//300*300, starting=clock,
                  stop=plan['stop'], target=plan['target'], entry=None,
-                 main_closed=main.get('closed_at', 0), baseline='open', candidate='open',
+                 main_closed=main.get('closed_at', 0), baseline='open',
+                 candidate='open' if exit_research else 'not_evaluated',
                  research_stop=plan['stop'], mfe=0, mae=0)
         emit('confirmed', trigger_closed_at=trigger, grade=row['grade'], plan=plan,
              strength=strength, simulated=True,
              costs={'observed': None, 'assumed': None})
 
 
-def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_reference=None):
+def mark_value(state, emit, mark, sign, pip):
+    if mark is None:
+        return
+    bar, evidence = mark
+    models = [model for model in ('baseline', 'candidate') if state[model] == 'open']
+    if models:
+        delta = sign*(bar['close']-state['entry'])
+        risk = sign*(state['entry']-state['stop'])
+        emit('open_valuation', models=models, at=evidence['bar_close'], price=bar['close'],
+             gross_price_delta=delta, gross_pips=delta/pip, gross_r=delta/risk if risk>0 else None,
+             price_evidence=evidence)
+
+
+def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_reference=None,
+          pip=.0001):
     raw = {b['timestamp']: b for b in data.get('raw', {}).get('m5', [])}
     provenance = data.get('provenance', {})
     sign = 1 if state['direction'] == 'long' else -1
+    mark = None
     for stamp in range(state['cursor'], clock//300*300, 300):
         if not open_slot(stamp):
             state['cursor'] = stamp+300
@@ -145,6 +173,8 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
                 emit('censored', reason='price_coverage_expired', at=stamp,
                      mfe=state['mfe'], mae=state['mae'])
                 state.update(status='closed', ended=clock)
+            else:
+                mark_value(state, emit, mark, sign, pip)
             return
         bar = raw[stamp]
         observation = data.get('m5_observations', {}).get(str(stamp), {})
@@ -157,8 +187,17 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
             'execution_availability': 'unverified',
         }
         if state['entry'] is None:
+            initial_risk = sign*(bar['open']-state['stop'])
+            if initial_risk <= 0:
+                emit('expired_before_entry', reason='nonpositive_initial_risk', at=stamp,
+                     observed_open=bar['open'], stop=state['stop'], price_evidence=price_evidence)
+                state.update(status='closed', ended=stamp, cursor=stamp+300,
+                             baseline='not_entered', candidate='not_entered')
+                return
             state['entry'] = bar['open']
-            emit('simulated_entry', price=bar['open'], at=stamp, price_evidence=price_evidence)
+            emit('simulated_entry', price=bar['open'], at=stamp,
+                 initial_risk_pips=initial_risk/pip, price_evidence=price_evidence)
+        mark = (bar, price_evidence)
         favorable = bar['high' if sign == 1 else 'low']
         adverse = bar['low' if sign == 1 else 'high']
         for metric, excursion in (('mfe', sign*(favorable-state['entry'])),
@@ -173,16 +212,22 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
                 continue
             reason = None
             price = None
-            if sign*(adverse-stop) <= 0:
+            stop_touched = sign*(adverse-stop) <= 0
+            target_touched = state['target'] is not None and sign*(favorable-state['target']) >= 0
+            if stop_touched:
                 reason, price = 'stop_priority', min(stop, bar['open']) if sign == 1 else max(stop, bar['open'])
-            elif state['target'] is not None and sign*(favorable-state['target']) >= 0:
+            elif target_touched:
                 reason, price = 'target', state['target']
             elif model == 'candidate' and effective and state.get('exit_pending'):
                 reason, price = 'confirmed_trend_exit', bar['open']
             if reason:
                 state[model] = reason
+                delta = sign*(price-state['entry'])
+                risk = sign*(state['entry']-state['stop'])
                 emit('exit', model=model, reason=reason, at=stamp+300, price=price,
-                     gross_price_delta=sign*(price-state['entry']),
+                     gross_price_delta=delta, gross_pips=delta/pip,
+                     gross_r=delta/risk if risk>0 else None,
+                     intrabar_ambiguous=stop_touched and target_touched,
                      mfe=state['mfe'], mae=state['mae'],
                      includes_exit_bar_range=True, costs=None, price_evidence=price_evidence,
                      mfe_evidence=state.get('mfe_evidence'), mae_evidence=state.get('mae_evidence'))
@@ -190,6 +235,7 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
         if state['baseline'] != 'open' and state['candidate'] != 'open':
             state.update(status='closed', ended=stamp+300)
             return
+    mark_value(state, emit, mark, sign, pip)
     if (state['candidate'] != 'open' or main.get('status') != 'available'
             or not state['main_closed'] < main['closed_at'] <= clock):
         return
