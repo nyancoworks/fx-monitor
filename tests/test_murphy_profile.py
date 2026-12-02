@@ -110,10 +110,29 @@ class MurphyProfileTest(unittest.TestCase):
         self.assertEqual(delivery['report_text'], report['report_text'])
         for card in report['sections']['swing']:
             record = next(r for r in selected(outlook) if r['pair'] == card['pair'] and r['strategy'] == 'swing')
-            self.assertIn(f"{record['price_plan']['stop']:.8f}".rstrip('0'), card['text'])
+            places = 3 if record['pair'].endswith('JPY') else 5
+            self.assertIn(f"損切り** {record['price_plan']['stop']:.{places}f}", card['text'])
             self.assertIn('W1↑ D1↑ H4↑ H1↑ M15↑', card['text'])
             self.assertIn('通貨強弱未確認', card['text'])
-            self.assertIn('取得・鮮度未確認', card['text'])
+            self.assertIn('分析時に成立', card['text'])
+        body = delivery['report_text']
+        self.assertLess(body.index('通貨集中の注意'), body.index('スイング TOP3'))
+        self.assertIn('報告を確認した時点の仕掛け可否は未確認', body)
+        self.assertIn('政策資料・公式日程', body)
+        self.assertLessEqual(len(body.encode('utf-8')), 16_000)
+
+    def test_delivery_falls_back_to_plain_text_at_size_limit(self):
+        outlook = deepcopy(self.outlook)
+        for row in outlook['strategy_assessments']:
+            row['entry_condition'] = '検証用の長い仕掛け条件' * 800
+        report = {'status': 'saved', 'source': SOURCE, 'snapshot_git_blob_sha': 'a' * 40}
+        result = build_task_report(report, None, None, None, outlook=outlook)
+        self.assertIn('簡潔版', result['report_text'])
+        self.assertLessEqual(len(result['report_text'].encode('utf-8')), 16_000)
+        self.assertEqual([r['pair'] for r in selected(outlook)],
+                         [card['pair'] for cards in result['sections'].values() for card in cards])
+        self.assertNotIn('🟢', result['report_text'])
+        self.assertIn('分析時に成立', result['report_text'])
 
     def test_auxiliary_changes_cannot_change_decisions_or_ranking(self):
         def judgment(rows):
