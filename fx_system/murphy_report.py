@@ -23,7 +23,7 @@ def _number(value):
     return f'{value:.8f}'.rstrip('0').rstrip('.') if value is not None else '未確認'
 
 
-def _strength(record):
+def _strength(record, *, explain=True, gauge=True):
     context = record['currency_strength_context']
     scores = context.get('display_scores')
     if context['status'] != 'available' or not scores:
@@ -40,11 +40,14 @@ def _strength(record):
         size = round(4 * abs(value) / scale) if scale else 0
         left = size if value < 0 else 0
         right = size if value > 0 else 0
-        gauge = '·' * (4-left) + '■' * left + '│' + '■' * right + '·' * (4-right)
-        lines.append(f'{currency} {gauge} {value:+.4f} {arrow}')
-    return ('／'.join(lines) + f'｜差 {context["difference"]:+.4f}｜{relation}'
-            + f'（{context["lookback_h1_bars"]}時間、対数変化率の相対推定、'
-              '各端は両通貨の絶対値の最大、矢印は比較可能な前の同期間）')
+        bar = '·' * (4-left) + '■' * left + '│' + '■' * right + '·' * (4-right)
+        lines.append(f'{currency} {bar+" " if gauge else ""}{value:+.4f} {arrow}')
+    result = '／'.join(lines) + f'｜差 {context["difference"]:+.4f}｜{relation}'
+    hours = context["lookback_h1_bars"]
+    if explain:
+        return result + (f'（{hours}時間、対数変化率の相対推定、'
+                         '各端は両通貨の絶対値の最大、矢印は比較可能な前の同期間）')
+    return result + f'（{hours}時間）'
 
 
 def _fundamentals(record, *, delivery_details=False):
@@ -154,6 +157,52 @@ def _supplement(base):
         f'{period} {_number(values.get(period, {}).get("value"))}' for period in ('9', '26', '52'))
 
 
+def _technical_context(base):
+    span = base.get('span', {})
+    blue_side = {'above': '上', 'below': '下', 'inside': '一致'}.get(
+        span.get('last', {}).get('blue_position'), '未確認')
+    sb_phase = {'gradual_trend': '緩やかなトレンド', 'trend':'トレンド', 'expanding_trend':'拡大トレンド',
+                'correction': '調整', 'range': 'もみ合い', 'transition':'移行'}.get(base.get('sb_phase'), '未確認')
+    return span, blue_side, sb_phase
+
+
+def _previous_change(previous, *, include_plan_status=False):
+    changes = [label for key, label in (
+        ('direction', '方向'), ('grade', '評価'), ('entry_condition', '仕掛け条件'),
+        ('price_plan', '価格計画'),
+        ('reference_levels', '目標水準')) if key in previous.get('changed_fields', [])]
+    change_text = '・'.join(changes)+'に変化' if changes else '同方向・同評価・同水準' if previous else '比較未確認'
+    if previous:
+        old, new = previous['previous'], previous['current']
+        if include_plan_status:
+            before = old.get('price_plan', {}).get('status')
+            after = new.get('price_plan', {}).get('status')
+            if before != after:
+                stages = {'ready': '分析時に成立', 'waiting': '条件待ち', 'stopped': '撤退水準到達',
+                          'unavailable': '評価・価格計画未確認'}
+                change_text += f'／仕掛け {stages.get(before, "未確認")} → {stages.get(after, "未確認")}'
+        if 'direction' in previous['changed_fields']:
+            labels = {'long': '買い', 'short': '売り', None: '方向なし'}
+            change_text += f'／{labels.get(old.get("direction"), "不明")} → {labels.get(new.get("direction"), "不明")}'
+        if 'grade' in previous['changed_fields']:
+            change_text += f'／評価 {old.get("grade") or "なし"} → {new.get("grade") or "なし"}'
+        if 'entry_condition' in previous['changed_fields'] and old.get('entry_condition'):
+            change_text += '／前回条件 ' + old['entry_condition']
+        if 'previous_rank' in previous and 'current_rank' in previous:
+            prior_rank, current_rank = previous['previous_rank'], previous['current_rank']
+            if prior_rank != current_rank:
+                prior_label = f'{prior_rank}位' if prior_rank else 'TOP3圏外'
+                current_label = f'{current_rank}位' if current_rank else 'TOP3圏外'
+                change_text += f'／順位 {prior_label} → {current_label}'
+    follow = previous.get('previous_condition_followthrough', {})
+    levels = [label for name, label in (('invalidation_touch', '前回損切り'),
+                                        ('target_touch', '前回利確目安'))
+              if follow.get(name)]
+    if levels:
+        change_text += '／'+'・'.join(levels)+'への到達を保存足で観測'
+    return change_text
+
+
 def _card(record, time_context, previous, *, delivery_details):
     pair, strategy = record['pair'], record['strategy']
     direction, plan = record['direction'], record['price_plan']
@@ -187,37 +236,8 @@ def _card(record, time_context, previous, *, delivery_details):
         ]
     else:
         lines.append(f'- **条件** {record["entry_condition"]}')
-    span = base.get('span', {})
-    blue_side = {'above': '上', 'below': '下', 'inside': '一致'}.get(
-        span.get('last', {}).get('blue_position'), '未確認')
-    sb_phase = {'gradual_trend': '緩やかなトレンド', 'trend':'トレンド', 'expanding_trend':'拡大トレンド',
-                'correction': '調整', 'range': 'もみ合い', 'transition':'移行'}.get(base.get('sb_phase'), '未確認')
-    changes = [label for key, label in (
-        ('direction', '方向'), ('grade', '評価'), ('entry_condition', '仕掛け条件'),
-        ('price_plan', '価格計画'),
-        ('reference_levels', '目標水準')) if key in previous.get('changed_fields', [])]
-    change_text = '・'.join(changes)+'に変化' if changes else '同方向・同評価・同水準' if previous else '比較未確認'
-    if previous:
-        old, new = previous['previous'], previous['current']
-        if 'direction' in previous['changed_fields']:
-            labels = {'long': '買い', 'short': '売り', None: '方向なし'}
-            change_text += f'／{labels.get(old.get("direction"), "不明")} → {labels.get(new.get("direction"), "不明")}'
-        if 'grade' in previous['changed_fields']:
-            change_text += f'／評価 {old.get("grade") or "なし"} → {new.get("grade") or "なし"}'
-        if 'entry_condition' in previous['changed_fields'] and old.get('entry_condition'):
-            change_text += '／前回条件 ' + old['entry_condition']
-        if 'previous_rank' in previous and 'current_rank' in previous:
-            prior_rank, current_rank = previous['previous_rank'], previous['current_rank']
-            if prior_rank != current_rank:
-                prior_label = f'{prior_rank}位' if prior_rank else 'TOP3圏外'
-                current_label = f'{current_rank}位' if current_rank else 'TOP3圏外'
-                change_text += f'／順位 {prior_label} → {current_label}'
-    follow = previous.get('previous_condition_followthrough', {})
-    levels = [label for name, label in (('invalidation_touch', '前回損切り'),
-                                        ('target_touch', '前回利確目安'))
-              if follow.get(name)]
-    if levels:
-        change_text += '／'+'・'.join(levels)+'への到達を保存足で観測'
+    span, blue_side, sb_phase = _technical_context(base)
+    change_text = _previous_change(previous)
     lines += [
         f'- **時間足** {timing}｜{record["reference_timeframe"].upper()} SB {sb_phase}、価格は青色スパンの{blue_side}。{record["grade_reason"]}',
         f'- **補助** {_supplement(base)}｜前回比 {change_text}',
@@ -295,6 +315,177 @@ def _concentration(rows):
     return '｜'.join(notes)
 
 
+def _delivery_card(record, time_context, previous, events, *, compact=False):
+    pair, strategy = record['pair'], record['strategy']
+    plan = record['price_plan']
+    prices = {plan[k] for k in ('current', 'entry', 'stop', 'target') if plan[k] is not None}
+    places = 3 if pair.endswith('JPY') else 5
+    while places < 10 and len({round(value, places) for value in prices}) < len(prices):
+        places += 1
+
+    def price(key):
+        value = plan[key]
+        return f'{value:.{places}f}' if value is not None else '未確定'
+
+    direction = {'long': '買い', 'short': '売り', None: '方向未確認'}[record['direction']]
+    pending = record['assessment'] == 'evaluation_pending'
+    ready = record['ready_to_consider'] and plan['status'] == 'ready'
+    status = '評価保留' if pending else direction if ready else f'待機（{direction}候補）'
+    if not record['direction'] and not (pending or ready):
+        status = '待機'
+    signal = '分析時に成立' if ready else '評価保留' if pending else '確認待ち'
+    marker = '' if compact else {'買い': '🟢 ', '売り': '🔴 '}.get(status, '⚪ ')
+    heading = f'{pair[:3]}/{pair[3:]}｜{LABELS[strategy]}｜{record["grade"] or "評価なし"}'
+    entry_label = 'エントリー目安' if ready else '条件確認の基準'
+    metrics = f'損切り幅 {_number(plan["risk_pips"])} pips'
+    if plan['reward_pips'] is not None:
+        metrics += f'｜想定利益幅 {_number(plan["reward_pips"])} pips｜RR 1:{_number(plan["rr"])}（費用前）'
+    else:
+        metrics += '｜想定利益幅・RR 未確定'
+    lines = [
+        f'### {heading}',
+        f'- **{marker}{status}**｜仕掛け条件 {signal}',
+        f'- **{entry_label}** {price("entry")}｜**損切り** {price("stop")}｜**利確目安** {price("target")}',
+        f'- **幅・RR** {metrics}',
+    ]
+    reference = (f'{price("current")}（{plan["price_timeframe"].upper()} {_clock(plan["price_closed_at"])}確定）'
+                 if plan.get('price_closed_at') else '未確認')
+    condition = record['entry_condition']
+    if compact:
+        condition = condition[:160]
+    lines.extend((
+        f'- **参考価格** {reference}',
+        f'- **仕掛け条件** {condition}',
+    ))
+    if events:
+        lines.append('- **'+('注意' if compact else '🟡 注意')+'** '+'／'.join(events))
+    frames = record['murphy_inputs']
+    timing = ' '.join(tf.upper()+(
+        DIRECTIONS[frames[tf].get('direction')] if frames[tf]['status'] == 'available' else '？')
+        for tf in TIMEFRAMES[strategy])
+    base_tf = record['reference_timeframe'].upper()
+    base = frames[record['reference_timeframe']]
+    span, blue_side, sb_phase = _technical_context(base)
+    lines.extend((
+        f'- **時間足別** {timing}',
+        f'- **通貨強弱** {_strength(record, explain=False, gauge=not compact)}',
+        f'- **根拠** {base_tf} SB {sb_phase}、価格は青色スパンの{blue_side}。{record["grade_reason"][:100]}',
+    ))
+    if not compact:
+        lines.append(f'- **補助指標** {_supplement(base)}')
+        if event := span.get('signal_event'):
+            lines.append(f'- **時間分析** {base_tf}のスパン信号変化から確定足{event["age_bars"]}本')
+        if strategy == 'swing' and time_context:
+            lines.append(f'- **日足の時間分析** {swing_line(time_context)}')
+    change = _previous_change(previous, include_plan_status=True)
+    lines.append(f'- **前回比** {change[:130] if compact else change}')
+    return {'pair': pair, 'strategy': strategy, 'heading': heading,
+            'excluded_target_reached': False, 'text': '\n'.join(lines)}
+
+
+def _delivery_fundamentals(rows, clock):
+    rates, policies, calendars, important = {}, {}, {}, {}
+    for row in rows:
+        context = row.get('economic_calendar_context', {})
+        official = context.get('official', {})
+        for currency, rate in official.get('rates', {}).items():
+            rates[currency] = rate
+        for currency, policy in official.get('policy', {}).items():
+            policies[currency] = policy
+        calendars.update(official.get('calendars', {}))
+        for event in context.get('events', []):
+            if (event.get('impact') == 'high' and event.get('timing') in ('upcoming', 'uncertain')
+                    and event.get('provider_status') != 'cancelled'):
+                title = str(event.get('title') or event.get('name') or '名称未確認')[:60]
+                important[(event['currency'], _event_clock(event, _clock), title)] = event
+
+    facts = []
+    if rates or policies:
+        facts.append('## 政策・公式日程')
+        for currency in sorted(rates.keys() | policies.keys()):
+            rate, policy = rates.get(currency, {}), policies.get(currency, {})
+            rate_text = f'{rate["value"]}%（観測日 {rate["date"]}）' if 'value' in rate else '金利未確認'
+            if rate.get('status') != 'saved' and 'value' in rate:
+                rate_text += '・保存値'
+            policy_text = (f'[{policy["bank"]} {policy["date"]}]({policy["url"]})'
+                           if all(k in policy for k in ('bank', 'date', 'url')) else '政策公表資料未確認')
+            facts.append(f'- **{currency}** {rate_text}｜{policy_text}')
+        facts.append('[BIS政策金利](https://data.bis.org/topics/CBPOL)')
+    events_by_currency = {}
+    official_events = {}
+    today = datetime.fromtimestamp(clock, JST).date().isoformat()
+    for name, calendar in sorted(calendars.items()):
+        events = [e for e in calendar['events'] if
+                  (e['scheduled_at_utc'] > clock if e['scheduled_at_utc'] is not None else e['date'] >= today)]
+        events.sort(key=lambda e: (e['date'], e.get('scheduled_at_utc') or 0,
+                                   name == 'BoJ' and e['title'] != 'Statement on Monetary Policy'))
+        if events:
+            e = events[0]
+            date = _event_clock(e, _clock)
+            title = str(e['title'])[:60]
+            facts.append(f'- [{name}公式日程]({calendar["url"]}) {title} {date}')
+            official_events.setdefault(calendar['currency'], []).append((title, date))
+    for (currency, date, title), event in sorted(
+            important.items(), key=lambda item: (item[1].get('scheduled_at_utc') or float('inf'), item[0])):
+        if event.get('freshness') == 'stale':
+            date += '・保存情報の鮮度未確認'
+        events_by_currency.setdefault(currency, []).append((title, date))
+    for currency, events in official_events.items():
+        events_by_currency.setdefault(currency, []).extend(events)
+    for currency, events in sorted(events_by_currency.items()):
+        if any(key[0] == currency for key in important):
+            title, date = events[0]
+            facts.append(f'- {currency} 重要イベント {title} {date}')
+    if facts:
+        facts.append('政策姿勢・テクニカル方向との関係・急変動リスクは未評価。日程は保存資料の範囲。')
+    return facts, events_by_currency
+
+
+def _render_delivery(outlook, scores, previous, target, *, compact=False):
+    rows = selected(outlook)
+    counts = outlook['assessment_counts']
+    title = _clock(target) if target else '対象枠未確認'
+    lines = [f'# FX監視候補｜{title}（分析 {_clock(outlook["evaluated_at"])}）',
+             f'全32戦略｜検討 {counts["review"]}・見送り {counts["skip"]}・評価保留 {counts["evaluation_pending"]}']
+    if caution := _concentration(rows):
+        lines.append(f'**通貨集中の注意** {caution}')
+    lines.append('**報告を確認した時点の仕掛け可否は未確認。** 参考価格は保存確定足。'
+                 '現値・最新確定足・売買気配を確認し、撤退水準到達や仕掛け条件消失時は再評価。')
+    lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷損切り幅（正のpips）で負担割合を確認。'
+                 '幅が狭いほど同じ費用の影響が大きくなります。')
+    lines.append('**保有の見直し** 主軸と下位足で継続根拠を確認し、各カードの損切りを撤退目安とする。'
+                 '利確が未確定の場合は次の確定足で見直す。利益保護・トレンド終了・再エントリーの候補は隔離検証中。')
+    lines.append('時間足の矢印 ↑上向き・↓下向き・→優位方向なし・？未確認。')
+    if not compact:
+        lines.append('強弱ゲージの中央はゼロ、両端は各ペア内の最大絶対値。矢印は前の同期間との差。')
+    if scores and not compact:
+        from .strength_export import render_strength_summary
+        lines.extend(('## 通貨強弱ランキング',
+                      render_strength_summary(scores, outlook['evaluated_at']).splitlines()[0]))
+        if scores.get('ranking'):
+            lines.append('24時間相対スコア '+'｜'.join(
+                f'{currency} {scores["scores"][currency]:+.4f}' for currency in scores['ranking']))
+    facts, events = _delivery_fundamentals(rows, outlook['evaluated_at'])
+    sections = {strategy: [] for strategy in LABELS}
+    for row in rows:
+        key = (row['pair'], row['strategy'])
+        pair_events = [f'{currency} {title} {date}' for currency in (key[0][:3], key[0][3:])
+                       for title, date in events.get(currency, [])[:1]]
+        sections[key[1]].append(_delivery_card(
+            row, outlook.get('activate_time_context', {}).get(key[0]), previous.get(key, {}),
+            pair_events, compact=compact))
+    for strategy, label in LABELS.items():
+        lines.append(f'## {label} TOP3')
+        lines.extend(c['text'] for c in sections[strategy])
+        if not sections[strategy]:
+            lines.append('掲載候補なし')
+    if compact:
+        lines.append('簡潔版。補助指標と政策資料の詳細は保存評価を参照。')
+    else:
+        lines.extend(facts or ['**政策資料・公式日程** 確認できる保存資料なし。政策姿勢・急変動リスクは未評価。'])
+    return '\n\n'.join(lines), sections
+
+
 def task_report(report, strength, slot, continuity, outlook):
     source, blob = report['source'], report['snapshot_git_blob_sha']
 
@@ -305,16 +496,20 @@ def task_report(report, strength, slot, continuity, outlook):
     target = slot['target_scheduled_for'] if same(slot, 'assigned') else None
     previous = {(row['pair'], row['strategy']): row for row in continuity['rows']} if same(continuity, 'saved') else {}
     scores = strength['currency_strength'] if same(strength, 'saved') else {}
-    # Stored strategy exports verify their original text on restore.
-    body, sections = render(outlook, strength=scores, previous=previous, target=target,
-                            delivery_details=True)
-    body = body.replace(f'（{_clock(outlook["evaluated_at"])}保存）',
-                        f'（分析 {_clock(outlook["evaluated_at"])}）', 1)
-    caution = _concentration(selected(outlook))
-    if caution:
-        annotated = body + '\n\n**掲載候補の集中（条件待ちを含む）** ' + caution
-        if len(annotated.encode('utf-8')) <= 16_000:
-            body = annotated
+    # Use the new layout on delivery only. Stored strategy reports verify their original text.
+    if outlook.get('murphy_profile_version') == 2:
+        body, sections = _render_delivery(outlook, scores, previous, target)
+        if len(body.encode('utf-8')) > 16_000:
+            body, sections = _render_delivery(outlook, scores, previous, target, compact=True)
+    else:
+        body, sections = render(outlook, strength=scores, previous=previous, target=target,
+                                delivery_details=True)
+        body = body.replace(f'（{_clock(outlook["evaluated_at"])}保存）',
+                            f'（分析 {_clock(outlook["evaluated_at"])}）', 1)
+        if caution := _concentration(selected(outlook)):
+            annotated = body + '\n\n**掲載候補の集中（条件待ちを含む）** ' + caution
+            if len(annotated.encode('utf-8')) <= 16_000:
+                body = annotated
     return {'schema': 'saved_task_report_v1', 'source': source, 'snapshot_git_blob_sha': blob,
             'target_scheduled_for': target, 'assessment_counts': outlook['assessment_counts'],
             'status': 'saved', 'sections': sections, 'report_text': body}
