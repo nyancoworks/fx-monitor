@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from .gap_recovery import open_slot
 from .monitor_pairs import PAIRS
 from .murphy_shadow_entry import candidates
+from .murphy_exit_research import MAIN, RULES, context, signal_observation
 
 PREFIX = 'data/evaluation-evidence'
 VERSION = 'murphy_exit_research_v1'
@@ -48,16 +49,39 @@ def write_evidence(root, snapshot, source, blob):
     events, research_events = [], {}
     research_slots = state.setdefault('entry_research_slots', {})
     alignment = state.setdefault('entry_research_alignment', {})
+    isolated_exits, span_observations = [], []
+    shadow_slots = state.setdefault('isolated_exit_slots_v1', {})
+    span_clocks = state.setdefault('span_research_clocks_v1', {})
     for row in rows:
-        data = snapshot['pairs'][row['pair']].get('decision_data', {})
+        pair = snapshot['pairs'][row['pair']]
+        data = pair.get('decision_data', {})
+        start = len(events)
         advance(state['slots'], events, row, data, clock,
                 previous_clock=state['clock'], price_reference=blob)
+        frames = pair.get('standard_technical_frames', {})
+        shadow_advance(shadow_slots, isolated_exits, row, frames, data, clock,
+                       [event for event in events[start:] if event['event'] == 'confirmed'],
+                       state['clock'], blob)
+        for tf, observed in row.get('murphy_inputs', {}).items():
+            key = f"{row['pair']}/{tf}"
+            frame = frames.get(tf, {})
+            if (observed.get('status') != 'available'
+                    or not span_clocks.get(key, 0) < observed['closed_at'] <= clock
+                    or frame.get('closed_at') != observed['closed_at']
+                    or not frame.get('verified')):
+                continue
+            item = signal_observation(frame, tf)
+            if item is not None:
+                span_clocks[key] = observed['closed_at']
+                span_observations.append(dict(item, pair=row['pair'], timeframe=tf))
         for rule, comparison in candidates(row, alignment):
             advance(research_slots.setdefault(rule, {}), research_events.setdefault(rule, []),
                     comparison, data, clock, previous_clock=state['clock'], price_reference=blob,
                     exit_research=False)
     batch = {'schema': VERSION, 'source': source, 'snapshot_blob': blob,
              'previous': state['hash'], 'events': events, 'isolated_entry_research': research_events,
+             'isolated_exit_research_v1': isolated_exits,
+             'isolated_span_observations_v1': span_observations,
              'evaluation_basis': {
                  'theoretical': 'completed_ohlc_assumed_available_at_close',
                  'operational_replay': 'requires_contemporaneous_receipt',
@@ -84,6 +108,45 @@ def write_evidence(root, snapshot, source, blob):
     return [shard, key_path], {'status': 'saved', 'event_count': len(events),
                               'event_bytes': len(raw), 'state_bytes': len(state_bytes),
                               'net_tree_bytes': len(raw) + len(state_bytes) - old_size}
+
+
+def shadow_advance(slots, events, row, frames, data, clock, confirmations, previous_clock, blob):
+    """All variants receive the baseline cohort, including later overlapping entries."""
+    slot = row['pair'] + '/' + row['strategy']
+    active = slots.setdefault(slot, {})
+    tf = MAIN[row['strategy']]
+    main = row.get('murphy_inputs', {}).get(tf, {})
+    frame = frames.get(tf, {})
+    pip = .01 if row['pair'].endswith('JPY') else .0001
+    contexts = {}
+    for signal_id, variants in list(active.items()):
+        for rule, state in list(variants.items()):
+            direction = state['direction']
+            if direction not in contexts:
+                contexts[direction] = context(main, frame, direction)
+            observed = contexts[direction]
+            def emit(kind, **details):
+                events.append(dict(details, event=kind, id=signal_id, slot=slot, rule=rule))
+            track(state, emit, data, main, [], clock, previous_clock=previous_clock,
+                  price_reference=blob, pip=pip, shadow_rule=rule, shadow_context=observed)
+            if state['status'] == 'closed':
+                del variants[rule]
+        if not variants:
+            del active[signal_id]
+    for confirmed in confirmations:
+        direction = row['direction']
+        plan = confirmed['plan']
+        if direction not in contexts:
+            contexts[direction] = context(main, frame, direction)
+        observed = contexts[direction]
+        initial = dict(status='open', cursor=(clock+299)//300*300, starting=clock,
+                       stop=plan['stop'], target=plan['target'], entry=None, direction=direction,
+                       main_closed=main.get('closed_at', 0), baseline='open',
+                       candidate='not_evaluated', research_stop=plan['stop'], mfe=0, mae=0)
+        active[confirmed['id']] = {rule: dict(initial) for rule in RULES}
+        events.append(dict(confirmed, event='cohort', rules=RULES, direction=direction,
+                           phase=observed.get('phase'), mature=observed.get('mature'),
+                           sigma3_delta=observed.get('sigma3_delta')))
 
 
 def advance(slots, events, row, data, clock, *, previous_clock=0, price_reference=None,
@@ -159,7 +222,7 @@ def mark_value(state, emit, mark, sign, pip):
 
 
 def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_reference=None,
-          pip=.0001):
+          pip=.0001, shadow_rule=None, shadow_context=None):
     raw = {b['timestamp']: b for b in data.get('raw', {}).get('m5', [])}
     provenance = data.get('provenance', {})
     sign = 1 if state['direction'] == 'long' else -1
@@ -197,9 +260,14 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
             state['entry'] = bar['open']
             emit('simulated_entry', price=bar['open'], at=stamp,
                  initial_risk_pips=initial_risk/pip, price_evidence=price_evidence)
+        if shadow_rule and 'entry_at' not in state:
+            state['entry_at'] = stamp
         mark = (bar, price_evidence)
         favorable = bar['high' if sign == 1 else 'low']
         adverse = bar['low' if sign == 1 else 'high']
+        pending_open = shadow_rule and state.get('shadow_market_from', clock) <= stamp
+        if pending_open:
+            favorable = adverse = bar['open']
         for metric, excursion in (('mfe', sign*(favorable-state['entry'])),
                                   ('mae', sign*(state['entry']-adverse))):
             if excursion > state[metric]:
@@ -214,28 +282,62 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
             price = None
             stop_touched = sign*(adverse-stop) <= 0
             target_touched = state['target'] is not None and sign*(favorable-state['target']) >= 0
-            if stop_touched:
+            touch = state.get('shadow_touch')
+            band_touched = (touch is not None and stamp >= touch['from']
+                            and sign*(favorable-touch['level']) >= 0)
+            if pending_open and not stop_touched:
+                reason, price = 'confirmed_trend_exit', bar['open']
+            elif stop_touched:
                 reason, price = 'stop_priority', min(stop, bar['open']) if sign == 1 else max(stop, bar['open'])
             elif target_touched:
                 reason, price = 'target', state['target']
+            elif band_touched:
+                reason, price = 'mature_band_touch', touch['level']
             elif model == 'candidate' and effective and state.get('exit_pending'):
                 reason, price = 'confirmed_trend_exit', bar['open']
             if reason:
                 state[model] = reason
                 delta = sign*(price-state['entry'])
                 risk = sign*(state['entry']-state['stop'])
-                emit('exit', model=model, reason=reason, at=stamp+300, price=price,
+                exit_at = stamp if pending_open else stamp+300
+                shadow_details = {} if not shadow_rule else dict(holding_seconds=exit_at-state['entry_at'],
+                                      giveback_pips=(state['mfe']-delta)/pip,
+                                      exit_role=('profit_protection' if reason == 'confirmed_trend_exit'
+                                                 and delta > 0 and shadow_rule in RULES[:2] else
+                                                 'take_profit' if reason in ('mature_band_touch', 'target') else
+                                                 'initial_stop' if reason == 'stop_priority' else 'trend_exit'))
+                emit('exit', model=model, reason=reason, at=exit_at, price=price,
                      gross_price_delta=delta, gross_pips=delta/pip,
                      gross_r=delta/risk if risk>0 else None,
-                     intrabar_ambiguous=stop_touched and target_touched,
+                     intrabar_ambiguous=stop_touched and (target_touched or band_touched),
                      mfe=state['mfe'], mae=state['mae'],
-                     includes_exit_bar_range=True, costs=None, price_evidence=price_evidence,
+                     includes_exit_bar_range=not bool(pending_open), costs=None, price_evidence=price_evidence,
+                     **shadow_details,
                      mfe_evidence=state.get('mfe_evidence'), mae_evidence=state.get('mae_evidence'))
         state['cursor'] = stamp+300
         if state['baseline'] != 'open' and state['candidate'] != 'open':
             state.update(status='closed', ended=stamp+300)
             return
     mark_value(state, emit, mark, sign, pip)
+    if shadow_rule:
+        if not shadow_context or not state['main_closed'] < shadow_context['closed_at'] <= clock:
+            return
+        state['main_closed'] = shadow_context['closed_at']
+        effective_from = (clock+299)//300*300
+        if state['entry'] is not None and shadow_context['departures'].get(shadow_rule):
+            state['shadow_market_from'] = effective_from
+            emit('shadow_exit_confirmed', observed_at=clock, action_from=effective_from,
+                 main_closed_at=state['main_closed'], phase=shadow_context['phase'],
+                 mature=shadow_context['mature'], sigma3_delta=shadow_context['sigma3_delta'])
+        if shadow_rule == RULES[-1]:
+            state.pop('shadow_touch', None)
+            level = shadow_context['mature_limit']
+            if (shadow_context['mature'] and state['entry'] is not None
+                    and sign*(level-state['entry']) > 0):
+                state['shadow_touch'] = {'level': level, 'from': effective_from}
+                emit('shadow_target_observed', observed_at=clock, action_from=effective_from,
+                     main_closed_at=state['main_closed'], level=level)
+        return
     if (state['candidate'] != 'open' or main.get('status') != 'available'
             or not state['main_closed'] < main['closed_at'] <= clock):
         return

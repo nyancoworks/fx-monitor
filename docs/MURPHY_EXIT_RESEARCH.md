@@ -1,0 +1,105 @@
+# Murphy exit and span research
+
+The private evaluation shards contain `isolated_exit_research_v1` and
+`isolated_span_observations_v1`. Each exit variant starts from the existing
+confirmation ID, plan and simulated M5 entry. A variant can continue after the
+control exits. A variant's state never controls subsequent confirmations.
+Tracking starts with new confirmations after installation. Historical shards
+retain their original hashes.
+
+## Public references
+
+| Source | Observation used in the research |
+| --- | --- |
+| [Span Auto Trader](https://www.xfine.info/satrader/) | The description shows user-configured entry and exit conditions, profit-taking, stops and reason codes. The product description supplies no comparison cohort or numerical exit specification. |
+| [Span Auto Signal](https://www.xfine.info/sauto/) | Blue/red crossings identify change windows. The background shows red-span orientation. The developer explains price and time together and distinguishes acceleration and reversal. |
+| [Chikou Span Attacker](https://www.xfine.info/cspan/) and [public usage notes, pp. 10–11](https://www.span-model.com/chikouspan/s_katsuyou.pdf#page=11) | Closing-price lines for the strong, cruising and gradual cases, confirmed lagging-span reversal for the underlying trend, and a touch of the 2–3σ area in a mature trend. |
+| [Trading Tester PLUS](https://www.xfine.info/ttplus/) | Multi-timeframe practice and repeatable replay of an observed market interval using SB, Span Model and supported tools. |
+| Developer's public examples [SB market phases](https://real-int.jp/articles/902), [red span](https://real-int.jp/articles/895), [span signals](https://real-int.jp/articles/503), [SB lines](https://real-int.jp/articles/2589) | Examples illustrate identifying the dominant direction, red-span turns, grace-period highs/lows, and the speed and direction of a trend. They are qualitative references and chart examples. |
+
+## Exit definitions, version 1
+
+| Public principle | Separate Monitor variant |
+| --- | --- |
+| Strong trend ending at the directional 2σ line | A completed main bar crosses back through its 2σ line compared with the preceding completed bar and its own line. |
+| Cruising trend ending at the directional 1σ line | The same confirmed departure using 1σ. |
+| Gradual trend ending at the centre line | The same confirmed departure using the centre line. |
+| Underlying direction ends when the lagging span reverses | The completed SB lagging span first finishes on the fully opposite side of the corresponding past candle's high/low range. An overlap alone remains undecided. The existing SB lag displacement is 21. |
+| Mature trend and a price touch in the directional 2–3σ area | At least eight successive main-frame closes strictly beyond their 1σ lines, with the latest SB lag and price relative to the blue span aligned. The isolated variant selects 2σ as the edge of the area. The observed price level remains in force until another verified main-frame observation replaces or clears it. |
+
+For the first four variants, an observed close triggers an exit from the next
+available M5 open after the observation. The use of the previous side to
+establish a crossing, eight consecutive **closes**, the maturity alignment
+and selection of the 2σ edge are Monitor research conventions. The mature
+target becomes eligible after observation, with the initial stop taking
+priority on ambiguous OHLC bars. A stop gap uses the adverse open. A confirmed
+opening exit uses that opening price and excludes the remainder of that bar
+from its excursions. Intrabar price observations remain simulated.
+
+The two existing controls retain their current behavior. The existing
+protection candidate can tighten using the lower-frame blue span and can
+schedule withdrawal after a main-frame close beyond both the centre and blue
+span. New variants use the original stop and existing objective, when present.
+Holding, protective action, price-target profit-taking and trend withdrawal
+are distinguishable in the evidence. Continuation requires no exit event.
+
+| Strategy | Background | Main-frame regime and exits | Timing and existing protection |
+| --- | --- | --- | --- |
+| Swing | W1 and D1 | H4 | H1 and M15 |
+| Day trade | D1 and H4 | H1 | M15 and M5 |
+
+Use the existing SB expanding, cruising and gradual labels for subgroup
+analysis when the main-frame lag and blue span support the trade. Keep
+maturity and the one-bar upper and lower 3σ slopes as observations. A wider
+band or 2σ excursion can also indicate acceleration. Compare the individual
+variants before considering a combination. For a subsequent phase-specific
+comparison, freeze the previous confirmed main-frame phase and map expanding
+to 2σ, cruising to 1σ, gradual to centre. Only a demonstrated individual
+advantage in held-out data makes its branch eligible. Lag reversal and the
+maturity touch likewise require individual evidence before use in a combined
+rule.
+
+## Span signal observations
+
+Use the 9/26/52 blue/red relationship and the first confirmed directional
+point following a different relationship as a lighting event. Record the
+point's close relative to the zone. Record a new 52-high or 52-low against the
+preceding 52 completed bars, excluding the candidate bar. A red-span
+direction update requires a new extreme and movement of the midpoint in the
+corresponding direction. A rolling extreme can expire and move the midpoint
+without a fresh extreme.
+
+The developer gives five bars for H1 and above, eight for M5 and six to seven
+for M15. The Monitor keeps M15 at seven. For reproducibility count the lighting
+bar as the first bar, fix both excursions at the end of the window and compare
+subsequent closes strictly against the directional extreme. Wick-only
+breakouts and equality are recorded separately. A breakout or a lighting bar
+outside the aligned 2σ line is acceleration evidence. A close on the other
+side of the grace extreme is a reversal watch, with zone/price context needed
+to interpret an actual turn. Counting and equality conventions are specific
+to this research. One snapshot may skip several short-frame closes, so the
+evidence measures observed bars.
+
+## Forward acceptance
+
+The development period ends on 2026-12-02 JST. Use only new eligible IDs after
+the research revision is installed. Analyze matched cohorts through the same
+observation cutoff, carry open marks and mark missing or censored cases
+explicitly. Separate pre-entry invalidation. Charge 0.5, 1 and 2 pips per
+formed trade for sensitivity. Report pips and initial-risk units, realised
+and marked P/L, exit categories, MFE/MAE, giveback, duration, exposure and
+drawdown by strategy and regime. Use signed base and quote exposures for
+directional concentration. Drawdown from snapshot marks is sampled and does
+not represent an account balance.
+
+A research decision may be made after at least 20 eligible trading days and
+100 matched formed trades, including at least 20 rule exits in any subgroup
+proposed for adoption. These are fixed research review thresholds. Require
+positive paired marked expectancy improvement over both controls at 1 pip
+with a day-block 95% interval above zero and a positive point estimate at 2
+pips. Require no worsening in 1-pip marked drawdown or peak directional
+concentration versus the baseline, report trend-capture giveback and
+strategy/session concentration, and verify the result with a common
+contemporaneous receipt eligible lens. Too few receipt-eligible marks or
+unresolved material underlying gaps defer the decision. A rule that passes
+these checks still requires owner approval for the live judgment profile.
