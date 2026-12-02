@@ -44,3 +44,34 @@ class PublicTimeAnalysisTests(unittest.TestCase):
         bad['timeframes']['d1']['observation']['basic']=[]
         self.assertFalse(validate_pair(bad,f['evaluated_at']))
         self.assertFalse(validate_pair(context,f['evaluated_at']+1))
+
+
+class InclusiveResearchTest(unittest.TestCase):
+    def test_cycle_lengths_and_anchor_confirmation_are_inclusive_and_causal(self):
+        from fx_system.activate_time import research_v2
+
+        step = 86400
+        bars = [dict(timestamp=(i+1)*step, session_end_utc=(i+2)*step,
+                     high=11., low=9., close=10.) for i in range(21)]
+        for i in (2, 10, 18):
+            bars[i]['high'] = 12.
+        for i in (5, 13):
+            bars[i]['low'] = 8.
+
+        def evaluate(n):
+            clock = bars[n-1]['session_end_utc']
+            return research_v2(dict(timeframe='d1', status='available', verified=True,
+                                    evaluated_at=clock, closed_at=clock, bars=bars[:n]),
+                               'd1', clock)
+
+        before, after = evaluate(20), evaluate(21)
+        self.assertEqual({(c['start_kind'], c['end_kind']) for c in after['cycles']},
+                         {('high', 'high'), ('high', 'low'), ('low', 'high'), ('low', 'low')})
+        cycle = next(c for c in after['cycles'] if c['start_kind']==c['end_kind']=='high')
+        self.assertEqual(cycle['length_inclusive'], 9)
+        self.assertEqual(cycle['age_inclusive'], 3)
+        self.assertEqual(next(p for p in before['anchors'] if p['kind']=='high')['index'], 10)
+        anchor = next(p for p in after['anchors'] if p['kind']=='high')
+        self.assertEqual(anchor['timestamp'], bars[18]['timestamp'])
+        self.assertEqual(anchor['confirmed_at'], bars[20]['session_end_utc'])
+        self.assertEqual(after['direction'], 'unconfirmed')

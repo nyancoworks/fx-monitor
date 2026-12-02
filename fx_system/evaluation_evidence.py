@@ -6,10 +6,12 @@ from datetime import datetime, timezone
 from .gap_recovery import open_slot
 from .monitor_pairs import PAIRS
 from .murphy_shadow_entry import candidates
+from .span_event_research import update as observe_span_events
 from .murphy_exit_research import MAIN, RULES, context, signal_observation
 
 PREFIX = 'data/evaluation-evidence'
 VERSION = 'murphy_exit_research_v1'
+EXIT_EVALUATION_REVISION = 'opening_priority_v3'
 
 
 def encode(value):
@@ -52,6 +54,8 @@ def write_evidence(root, snapshot, source, blob):
     isolated_exits, span_observations = [], []
     shadow_slots = state.setdefault('isolated_exit_slots_v1', {})
     span_clocks = state.setdefault('span_research_clocks_v1', {})
+    span_event_states = state.setdefault('span_event_states_v1', {})
+    span_events, seen_series = [], set()
     for row in rows:
         pair = snapshot['pairs'][row['pair']]
         data = pair.get('decision_data', {})
@@ -65,6 +69,11 @@ def write_evidence(root, snapshot, source, blob):
         for tf, observed in row.get('murphy_inputs', {}).items():
             key = f"{row['pair']}/{tf}"
             frame = frames.get(tf, {})
+            if (key not in seen_series and observed.get('status') == 'available'
+                    and frame.get('closed_at') == observed['closed_at'] and frame.get('verified')):
+                seen_series.add(key)
+                span_events.extend(observe_span_events(span_event_states.setdefault(key, {}), frame,
+                                                      row['pair'], tf, clock))
             if (observed.get('status') != 'available'
                     or not span_clocks.get(key, 0) < observed['closed_at'] <= clock
                     or frame.get('closed_at') != observed['closed_at']
@@ -82,6 +91,7 @@ def write_evidence(root, snapshot, source, blob):
              'previous': state['hash'], 'events': events, 'isolated_entry_research': research_events,
              'isolated_exit_research_v1': isolated_exits,
              'isolated_span_observations_v1': span_observations,
+             'isolated_span_events_v1': span_events,
              'evaluation_basis': {
                  'theoretical': 'completed_ohlc_assumed_available_at_close',
                  'operational_replay': 'requires_contemporaneous_receipt',
@@ -89,7 +99,7 @@ def write_evidence(root, snapshot, source, blob):
                  'forward_delivery': 'unverified', 'delivered_at': None,
                  'observed_at': clock, 'price_reference': blob,
                  'execution_proven': False, 'measured_cost': None,
-                 'simulation_revision': 'positive_initial_risk_v2',
+                 'simulation_revision': EXIT_EVALUATION_REVISION,
                  'intrabar_policy': 'entry_at_open_stop_before_target_if_both_touched',
                  'open_valuation': 'last_verified_closed_m5_on_contiguous_path'}}
     raw = encode(batch)
@@ -233,8 +243,12 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
             continue
         if stamp not in raw or provenance.get(f'm5:{stamp}') != 'Twelve Data':
             if raw and stamp < min(raw):
+                active_excursions = {model: {metric: metrics[metric] for metric in ('mfe', 'mae')}
+                                     for model, metrics in state.get('model_excursions', {}).items()
+                                     if state[model] == 'open'}
+                primary = active_excursions.get('baseline', active_excursions.get('candidate', state))
                 emit('censored', reason='price_coverage_expired', at=stamp,
-                     mfe=state['mfe'], mae=state['mae'])
+                     mfe=primary['mfe'], mae=primary['mae'], model_excursions=active_excursions)
                 state.update(status='closed', ended=clock)
             else:
                 mark_value(state, emit, mark, sign, pip)
@@ -263,45 +277,63 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
         if shadow_rule and 'entry_at' not in state:
             state['entry_at'] = stamp
         mark = (bar, price_evidence)
-        favorable = bar['high' if sign == 1 else 'low']
-        adverse = bar['low' if sign == 1 else 'high']
-        pending_open = shadow_rule and state.get('shadow_market_from', clock) <= stamp
-        if pending_open:
-            favorable = adverse = bar['open']
-        for metric, excursion in (('mfe', sign*(favorable-state['entry'])),
-                                  ('mae', sign*(state['entry']-adverse))):
-            if excursion > state[metric]:
-                state[metric] = excursion
-                state[f'{metric}_evidence'] = price_evidence
+        opening = bar['open']
         effective = stamp >= state.get('action_from', 0)
         research_stop = state['research_stop'] if effective else state.get('prior_stop', state['stop'])
+        excursions = state.setdefault('model_excursions', {
+            model: {key: state[key] for key in ('mfe', 'mae', 'mfe_evidence', 'mae_evidence')
+                    if key in state}
+            for model in ('baseline', 'candidate') if state[model] == 'open'
+        })
         for model, stop in (('baseline', state['stop']), ('candidate', research_stop)):
             if state[model] != 'open':
                 continue
-            reason = None
-            price = None
-            stop_touched = sign*(adverse-stop) <= 0
-            target_touched = state['target'] is not None and sign*(favorable-state['target']) >= 0
+            trade = excursions[model]
+            target = state['target']
             touch = state.get('shadow_touch')
-            band_touched = (touch is not None and stamp >= touch['from']
-                            and sign*(favorable-touch['level']) >= 0)
-            if pending_open and not stop_touched:
-                reason, price = 'confirmed_trend_exit', bar['open']
-            elif stop_touched:
-                reason, price = 'stop_priority', min(stop, bar['open']) if sign == 1 else max(stop, bar['open'])
-            elif target_touched:
-                reason, price = 'target', state['target']
-            elif band_touched:
-                reason, price = 'mature_band_touch', touch['level']
-            elif model == 'candidate' and effective and state.get('exit_pending'):
-                reason, price = 'confirmed_trend_exit', bar['open']
+            band = touch['level'] if touch is not None and stamp >= touch['from'] else None
+            market_exit = (state.get('shadow_market_from', clock) <= stamp if shadow_rule else
+                           model == 'candidate' and effective and state.get('exit_pending'))
+            opening_exit = True
+            ambiguous = False
+            if sign*(opening-stop) <= 0:
+                reason, price = 'stop_priority', opening
+            elif target is not None and sign*(opening-target) >= 0:
+                reason, price = 'target', target
+            elif band is not None and sign*(opening-band) >= 0:
+                reason, price = 'mature_band_touch', band
+            elif market_exit:
+                reason, price = 'confirmed_trend_exit', opening
+            else:
+                opening_exit = False
+                favorable = bar['high' if sign == 1 else 'low']
+                adverse = bar['low' if sign == 1 else 'high']
+                stop_touched = sign*(adverse-stop) <= 0
+                target_touched = target is not None and sign*(favorable-target) >= 0
+                band_touched = band is not None and sign*(favorable-band) >= 0
+                ambiguous = stop_touched and (target_touched or band_touched)
+                if stop_touched:
+                    reason, price = 'stop_priority', stop
+                elif target_touched:
+                    reason, price = 'target', target
+                elif band_touched:
+                    reason, price = 'mature_band_touch', band
+                else:
+                    reason, price = None, None
+            if opening_exit:
+                favorable = adverse = opening
+            for metric, excursion in (('mfe', sign*(favorable-state['entry'])),
+                                      ('mae', sign*(state['entry']-adverse))):
+                if excursion > trade[metric]:
+                    trade[metric] = excursion
+                    trade[f'{metric}_evidence'] = price_evidence
             if reason:
                 state[model] = reason
                 delta = sign*(price-state['entry'])
                 risk = sign*(state['entry']-state['stop'])
-                exit_at = stamp if pending_open else stamp+300
+                exit_at = stamp if opening_exit else stamp+300
                 shadow_details = {} if not shadow_rule else dict(holding_seconds=exit_at-state['entry_at'],
-                                      giveback_pips=(state['mfe']-delta)/pip,
+                                      giveback_pips=(trade['mfe']-delta)/pip,
                                       exit_role=('profit_protection' if reason == 'confirmed_trend_exit'
                                                  and delta > 0 and shadow_rule in RULES[:2] else
                                                  'take_profit' if reason in ('mature_band_touch', 'target') else
@@ -309,11 +341,11 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
                 emit('exit', model=model, reason=reason, at=exit_at, price=price,
                      gross_price_delta=delta, gross_pips=delta/pip,
                      gross_r=delta/risk if risk>0 else None,
-                     intrabar_ambiguous=stop_touched and (target_touched or band_touched),
-                     mfe=state['mfe'], mae=state['mae'],
-                     includes_exit_bar_range=not bool(pending_open), costs=None, price_evidence=price_evidence,
-                     **shadow_details,
-                     mfe_evidence=state.get('mfe_evidence'), mae_evidence=state.get('mae_evidence'))
+                     intrabar_ambiguous=ambiguous,
+                     mfe=trade['mfe'], mae=trade['mae'],
+                     includes_exit_bar_range=not opening_exit, costs=None, price_evidence=price_evidence,
+                     evaluation_revision=EXIT_EVALUATION_REVISION, **shadow_details,
+                     mfe_evidence=trade.get('mfe_evidence'), mae_evidence=trade.get('mae_evidence'))
         state['cursor'] = stamp+300
         if state['baseline'] != 'open' and state['candidate'] != 'open':
             state.update(status='closed', ended=stamp+300)

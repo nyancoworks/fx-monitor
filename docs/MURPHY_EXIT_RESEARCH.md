@@ -103,3 +103,19 @@ strategy/session concentration, and verify the result with a common
 contemporaneous receipt eligible lens. Too few receipt-eligible marks or
 unresolved material underlying gaps defer the decision. A rule that passes
 these checks still requires owner approval for the live judgment profile.
+
+## Evaluation revision boundary
+
+Evidence marked `opening_priority_v3` recognizes an executable opening stop or
+target before an opening market exit and before an unknown intrabar sequence.
+A gapped stop uses the opening price. A target keeps its limit price. When the
+opening price exits a model, only that opening can extend that model's excursion.
+An unresolved stop/target sequence after the open keeps the existing stop-first
+convention. Costs remain assumptions, with the same initial-risk denominator.
+
+Keep the historical hash chain. Compare the new revision on cohorts first
+confirmed under it. Trades already in flight at cutover remain visible with
+their original signal IDs for continuity and are excluded from the new-revision
+acceptance cohort. Preserve the acceptance thresholds above. Recovered Span
+event bars carry both their close and observation times. They do not establish
+contemporaneous receipt or change strategy decisions.

@@ -138,3 +138,67 @@ def swing_line(value):
                     'below_previous_low':'前日安値の下を日足終値で確認',
                     'none':'前日高安の終値突破なし'}[daily['price_confirmation']]
     return '日足の時間参考（公開規則の探索）：'+('／'.join(kinds) if kinds else '節目候補は未観測')+'。'+confirmation+'。方向・評価・売買許可には使わない'
+
+
+def research_v2(frame, timeframe, clock):
+    """Independent research observation with explicit, inclusive interval lengths."""
+    legacy = analyze(frame, timeframe, clock)
+    result = {'schema': 'time_analysis_research_v2', 'timeframe': timeframe,
+              'observed_at': clock, 'status': legacy['status'], 'anchors': [],
+              'basic': [], 'equal_time': [], 'cycles': [],
+              'direction': 'unconfirmed', 'price_confirmation': legacy['price_confirmation']}
+    if legacy['status'] != 'observed':
+        return result
+    counts = (9, 17, 21, 26, 33, 37, 42, 52, 55, 65, 76, 90)
+    bars = frame['bars']
+    pivots = _pivots(bars)
+    for pivot in pivots:
+        confirmed = bars[pivot['index']+2]
+        pivot['confirmed_at'] = confirmed.get('session_end_utc', confirmed['timestamp'] +
+                                              (86400 if timeframe == 'd1' else 604800))
+    latest = {kind: next((p for p in reversed(pivots) if p['kind'] == kind), None)
+              for kind in ('high', 'low')}
+    result['anchors'] = [p for p in latest.values() if p is not None]
+    for pivot in result['anchors']:
+        age = len(bars)-pivot['index']
+        matches = [n for n in counts if _within(age, n)]
+        result['basic'].append(dict(anchor_at=pivot['timestamp'], age_inclusive=age,
+                                    counts=matches,
+                                    important=[n for n in matches if n in counts[:4]]))
+    legs = list(zip(pivots, pivots[1:]))
+    for start, end in legs[-1:]:
+        if start['kind'] != end['kind'] and start['index'] != end['index']:
+            duration = end['index']-start['index']+1
+            age = len(bars)-end['index']
+            result['equal_time'].append(dict(start_at=start['timestamp'], end_at=end['timestamp'],
+                                             duration_inclusive=duration, age_inclusive=age,
+                                             near=_within(age, duration)))
+    for start_kind in latest:
+        for end_kind, end in latest.items():
+            if end is None:
+                continue
+            start = next((p for p in reversed(pivots) if p['kind'] == start_kind
+                          and p['index'] < end['index']), None)
+            if start is None:
+                continue
+            duration = end['index']-start['index']+1
+            age = len(bars)-end['index']
+            result['cycles'].append(dict(start_kind=start_kind, end_kind=end_kind,
+                                         start_at=start['timestamp'], end_at=end['timestamp'],
+                                         length_inclusive=duration, age_inclusive=age,
+                                         near=_within(age, duration)))
+    result['approach'] = {'close_change_last_three': bars[-1]['close']-bars[-4]['close'],
+                          'scope': 'descriptive'}
+    result['lag_context'] = []
+    for lag in (21, 26):
+        if len(bars) <= lag+3:
+            continue
+        present_change = bars[-1]['close']-bars[-4]['close']
+        past_change = bars[-1-lag]['close']-bars[-4-lag]['close']
+        product = present_change*past_change
+        result['lag_context'].append(dict(intervals=lag, compared_at=bars[-1-lag]['timestamp'],
+                                          relationship=('same' if product > 0 else
+                                                        'opposite' if product < 0 else 'flat'),
+                                          nearby_pivots=[p['timestamp'] for p in pivots
+                                                         if abs(p['index']-(len(bars)-1-lag)) <= 1]))
+    return result

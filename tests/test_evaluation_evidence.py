@@ -111,3 +111,72 @@ class EvaluationEvidenceTest(unittest.TestCase):
         compare = dict(candidates(row, state))
         self.assertTrue(compare['new_lower_alignment_v1']['ready_to_consider'])
         self.assertTrue(compare['correction_background_support_v1']['ready_to_consider'])
+
+    def test_planned_open_precedes_range_and_preserves_independent_excursions(self):
+        stamp = (CLOCK+299)//300*300
+        for direction, sign in (('long', 1), ('short', -1)):
+            for scenario, open_pips, target_pips, expected, filled in (
+                ('planned', 40, 70, 'confirmed_trend_exit', 40),
+                ('stop_gap', -60, 70, 'stop_priority', -60),
+                ('stop_boundary', 10, 70, 'stop_priority', 10),
+                ('target_gap', 80, 70, 'target', 70),
+            ):
+                with self.subTest(direction=direction, scenario=scenario):
+                    def level(pips):
+                        return round(1.1000 + sign*pips/10000, 4)
+
+                    state = dict(direction=direction, cursor=stamp, entry=level(0), stop=level(-50),
+                                 target=level(target_pips), research_stop=level(10),
+                                 action_from=stamp, exit_pending=True, baseline='open',
+                                 candidate='open', mfe=0, mae=0)
+                    low, high = sorted((level(-90), level(100)))
+                    bar = dict(timestamp=stamp, open=level(open_pips), high=high,
+                               low=low, close=level(20))
+                    data = {'raw': {'m5': [bar]}, 'provenance': {f'm5:{stamp}': 'Twelve Data'}}
+                    events = []
+                    track(state, lambda kind, **e: events.append((kind, e)), data, {}, [], stamp+300)
+                    baseline, candidate = [e for kind, e in events if kind == 'exit']
+                    self.assertEqual(candidate['reason'], expected)
+                    self.assertEqual(candidate['at'], stamp)
+                    self.assertEqual(candidate['price'], level(filled))
+                    self.assertFalse(candidate['includes_exit_bar_range'])
+                    self.assertFalse(candidate['intrabar_ambiguous'])
+                    self.assertAlmostEqual(candidate['mfe']*10000, max(0, open_pips))
+                    self.assertAlmostEqual(candidate['mae']*10000, max(0, -open_pips))
+                    self.assertAlmostEqual(candidate['gross_r'], filled/50)
+                    for cost in (.5, 1., 2.):
+                        self.assertAlmostEqual(candidate['gross_pips']-cost, filled-cost)
+                        self.assertAlmostEqual(candidate['gross_r']-cost/50, (filled-cost)/50)
+                    if scenario == 'planned':
+                        self.assertAlmostEqual(candidate['gross_pips']-10, 30)
+                        self.assertEqual(baseline['reason'], 'stop_priority')
+                        self.assertTrue(baseline['intrabar_ambiguous'])
+                        self.assertEqual(baseline['at'], stamp+300)
+                        self.assertAlmostEqual(baseline['mfe']*10000, 100)
+
+    def test_confirmation_defers_to_next_verified_open_and_waits_for_gap(self):
+        stamp = (CLOCK+299)//300*300
+        state = dict(direction='long', cursor=stamp, entry=1.1000, stop=1.0950,
+                     target=None, research_stop=1.1010, baseline='open',
+                     candidate='open', main_closed=stamp-60, mfe=0, mae=0)
+        main = dict(status='available', closed_at=stamp, close=1.1020, center=1.1030,
+                    span={'last': {'blue': 1.1030}}, bands={'1': {'upper': 1.1040}})
+        events = []
+        emit = lambda kind, **e: events.append((kind, e))
+        empty = {'raw': {'m5': []}}
+        track(state, emit, empty, main, [], stamp+1)
+        self.assertEqual(events[-1][0], 'trend_exit_confirmed')
+        self.assertEqual(events[-1][1]['main_closed_at'], stamp)
+        self.assertEqual(state['action_from'], stamp+300)
+        first = dict(timestamp=stamp, open=1.104, high=1.105, low=1.102, close=1.103)
+        future = dict(first, timestamp=stamp+600)
+        def data(*bars):
+            return {'raw': {'m5': bars}, 'provenance': {
+                f"m5:{b['timestamp']}": 'Twelve Data' for b in bars}}
+        track(state, emit, data(first, future), main, [], stamp+900)
+        self.assertEqual(state['cursor'], stamp+300)
+        self.assertFalse(any(kind == 'exit' for kind, _ in events))
+        track(state, emit, data(first, dict(future, timestamp=stamp+300), future),
+              main, [], stamp+900)
+        self.assertEqual([(e['at'], e['price']) for kind, e in events if kind == 'exit'],
+                         [(stamp+300, 1.104)])
