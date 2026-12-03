@@ -1,6 +1,7 @@
 """Private, append-only research evidence written with the existing snapshot."""
 import hashlib
 import json
+from statistics import median
 from datetime import datetime, timezone
 
 from .gap_recovery import open_slot
@@ -55,6 +56,8 @@ def write_evidence(root, snapshot, source, blob):
     shadow_slots = state.setdefault('isolated_exit_slots_v1', {})
     span_clocks = state.setdefault('span_research_clocks_v1', {})
     span_event_states = state.setdefault('span_event_states_v1', {})
+    stop_slots = state.setdefault('initial_stop_slots_v1', {})
+    stop_events = []
     span_events, seen_series = [], set()
     for row in rows:
         pair = snapshot['pairs'][row['pair']]
@@ -66,6 +69,8 @@ def write_evidence(root, snapshot, source, blob):
         shadow_advance(shadow_slots, isolated_exits, row, frames, data, clock,
                        [event for event in events[start:] if event['event'] == 'confirmed'],
                        state['clock'], blob)
+        stop_advance(stop_slots, stop_events, row, data, clock, events[start:],
+                     state['clock'], blob)
         for tf, observed in row.get('murphy_inputs', {}).items():
             key = f"{row['pair']}/{tf}"
             frame = frames.get(tf, {})
@@ -89,6 +94,7 @@ def write_evidence(root, snapshot, source, blob):
                     exit_research=False)
     batch = {'schema': VERSION, 'source': source, 'snapshot_blob': blob,
              'previous': state['hash'], 'events': events, 'isolated_entry_research': research_events,
+             'initial_stop_research_v1': stop_events,
              'isolated_exit_research_v1': isolated_exits,
              'isolated_span_observations_v1': span_observations,
              'isolated_span_events_v1': span_events,
@@ -118,6 +124,62 @@ def write_evidence(root, snapshot, source, blob):
     return [shard, key_path], {'status': 'saved', 'event_count': len(events),
                               'event_bytes': len(raw), 'state_bytes': len(state_bytes),
                               'net_tree_bytes': len(raw) + len(state_bytes) - old_size}
+
+
+def stop_advance(slots, events, row, data, clock, signals, previous_clock, blob):
+    """Fixed initial stops, each with the existing plain and protected management paths."""
+    slot = row['pair'] + '/' + row['strategy']
+    active = slots.setdefault(slot, {})
+    main_tf = MAIN[row['strategy']]
+    lower, timing_tf = ('h1', 'm15') if row['strategy'] == 'swing' else ('m15', 'm5')
+    frames = row.get('murphy_inputs', {})
+    main = frames.get(main_tf, {})
+    timing = [frames.get(tf, {}) for tf in (lower, timing_tf)]
+    pip = .01 if row['pair'].endswith('JPY') else .0001
+    for identity, variants in list(active.items()):
+        for rule, state in list(variants.items()):
+            def emit(kind, **details):
+                item = dict(event=kind, id=identity, slot=slot, rule=rule)
+                for key in ('at', 'observed_at', 'action_from', 'model', 'models', 'reason',
+                            'price', 'stop', 'gross_pips', 'initial_risk_pips', 'mfe', 'mae'):
+                    if key in details:
+                        item[key] = details[key]
+                if kind == 'simulated_entry':
+                    state['risk_pips'] = details['initial_risk_pips']
+                    item['stop'] = state['stop']
+                if kind in ('open_valuation', 'exit'):
+                    item['net_r'] = {str(cost): (details['gross_pips'] - cost) /
+                                     (state['risk_pips'] + cost) for cost in (.5, 1, 2)}
+                events.append(item)
+            track(state, emit, data, main, timing, clock, previous_clock=previous_clock,
+                  price_reference=blob, pip=pip)
+            if state['status'] == 'closed':
+                del variants[rule]
+        if not variants:
+            del active[identity]
+    for signal in signals:
+        if signal['event'] != 'confirmed':
+            continue
+        plan = signal['plan']
+        variants = {}
+        for rule, tf in (('current', None), ('main_blue', main_tf),
+                         ('lower_blue', lower), ('range_buffer', None)):
+            stop = plan['stop']
+            if tf:
+                frame = frames.get(tf, {})
+                stop = ((frame.get('span') or {}).get('last') or {}).get('blue')
+                if frame.get('status') != 'available' or not 0 < frame.get('closed_at', 0) <= clock or stop is None:
+                    events.append(dict(event='unavailable', reason='missing_blue', slot=slot,
+                                       rule=rule, id=signal['id']))
+                    continue
+            variants[rule] = dict(status='open', direction=row['direction'], entry=None,
+                                  starting=clock, cursor=(clock+299)//300*300,
+                                  stop=stop, research_stop=stop, anchor=plan['stop'],
+                                  buffer_pending=rule == 'range_buffer', target=plan['target'],
+                                  main_closed=main.get('closed_at', 0), baseline='open',
+                                  candidate='open', mfe=0, mae=0)
+        active[signal['id']] = variants
+        events.append(dict(event='cohort', id=signal['id'], slot=slot, rules=list(variants)))
 
 
 def shadow_advance(slots, events, row, frames, data, clock, confirmations, previous_clock, blob):
@@ -264,6 +326,19 @@ def track(state, emit, data, main, timing, clock, *, previous_clock=0, price_ref
             'execution_availability': 'unverified',
         }
         if state['entry'] is None:
+            if 'anchor' in state and sign*(bar['open']-state['anchor']) <= 0:
+                emit('expired_before_entry', reason='baseline_entry_invalid', at=stamp)
+                state['status'] = 'closed'
+                return
+            if state.get('buffer_pending'):
+                prior = range(stamp-3600, stamp, 300)
+                if any(t not in raw or provenance.get(f'm5:{t}') != 'Twelve Data' for t in prior):
+                    emit('unavailable', reason='incomplete_pre_entry_range', at=stamp)
+                    state['status'] = 'closed'
+                    return
+                buffer = median(raw[t]['high']-raw[t]['low'] for t in prior) + pip
+                state['stop'] -= sign*buffer
+                state.update(research_stop=state['stop'], buffer_pending=False)
             initial_risk = sign*(bar['open']-state['stop'])
             if initial_risk <= 0:
                 emit('expired_before_entry', reason='nonpositive_initial_risk', at=stamp,

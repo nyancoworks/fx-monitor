@@ -342,6 +342,9 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
         metrics += f'｜想定利益幅 {_number(plan["reward_pips"])} pips｜RR 1:{_number(plan["rr"])}（費用前）'
     else:
         metrics += '｜想定利益幅・RR 未確定'
+    risk = plan.get('risk_pips')
+    if ready and risk and 0 < risk < 5:
+        metrics += f'｜狭い撤退幅・仮定往復1 pipで幅の{100/risk:.0f}%（参照価格基準）'
     lines = [
         f'### {heading}',
         f'- **{marker}{status}**｜仕掛け条件 {signal}',
@@ -354,7 +357,7 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     if compact:
         condition = condition[:160]
     lines.extend((
-        f'- **参考価格** {reference}',
+        f'- **参考価格** {reference}｜確認時は現値と撤退到達を再照合',
         f'- **仕掛け条件** {condition}',
     ))
     if events:
