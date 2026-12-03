@@ -75,3 +75,20 @@ class InclusiveResearchTest(unittest.TestCase):
         self.assertEqual(anchor['timestamp'], bars[18]['timestamp'])
         self.assertEqual(anchor['confirmed_at'], bars[20]['session_end_utc'])
         self.assertEqual(after['direction'], 'unconfirmed')
+
+    def test_new_display_reuses_verified_inputs_and_keeps_old_saved_rendering(self):
+        highs = [10]*12
+        highs[3], highs[-1] = 15, 11
+        f = frame(highs, [8]*12)
+        clock = f['evaluated_at']
+        old = observe_pair({'d1': f}, clock)
+        new = observe_pair({'d1': f}, clock, display_revision=2)
+        self.assertEqual(new['timeframes'], old['timeframes'])
+        self.assertTrue(validate_pair(old, clock))
+        self.assertTrue(validate_pair(new, clock))
+        self.assertIn('9本目', swing_line(new))
+        self.assertIn('週足未確認', swing_line(new))
+        self.assertIn('節目だけでは', swing_line(new))
+        self.assertTrue(swing_line(old).startswith('日足の時間参考'))
+        new['display_revision'] = True
+        self.assertFalse(validate_pair(new, clock))

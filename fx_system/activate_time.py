@@ -7,6 +7,9 @@ import math
 
 BASIC_COUNTS = (9, 17, 21, 26, 33, 42, 52)
 MAX_BARS = {'d1': 120, 'w1': 80}
+RESEARCH_BARS = {**MAX_BARS, 'h4': 120, 'h1': 120}
+BAR_SECONDS = {'d1': 86400, 'w1': 604800, 'h4': 14400, 'h1': 3600}
+RESEARCH_COUNTS = (9, 17, 21, 26, 33, 37, 42, 52, 55, 65, 76, 90)
 
 
 def _within(age, count):
@@ -25,20 +28,21 @@ def _pivots(bars):
     return points
 
 
-def analyze(frame, timeframe, clock):
+def analyze(frame, timeframe, clock, *, research=False):
     """Count completed bars with both endpoints included; never use future bars."""
     result = {'schema': 'public_time_price_observation_v1', 'timeframe': timeframe,
               'evaluated_at': clock, 'status': 'unavailable', 'basic': [],
               'equal_time': [], 'cycles': [], 'price_confirmation': 'unverified',
               'scope': 'research_reference_not_entry_or_grade'}
-    if timeframe not in MAX_BARS or type(clock) is not int or not isinstance(frame, dict):
+    limits = RESEARCH_BARS if research else MAX_BARS
+    if timeframe not in limits or type(clock) is not int or not isinstance(frame, dict):
         return result
     bars = frame.get('bars')
     if (frame.get('verified') is not True or frame.get('timeframe') != timeframe
             or frame.get('evaluated_at') != clock or frame.get('status') != 'available'
-            or not isinstance(bars, list) or not 5 <= len(bars) <= MAX_BARS[timeframe]):
+            or not isinstance(bars, list) or not 5 <= len(bars) <= limits[timeframe]):
         return result
-    seconds = 86400 if timeframe == 'd1' else 604800
+    seconds = BAR_SECONDS[timeframe]
     for bar in bars:
         if (not isinstance(bar, dict) or type(bar.get('timestamp')) is not int
                 or any(type(bar.get(k)) not in (int, float) or not math.isfinite(bar[k]) or bar[k] <= 0
@@ -91,10 +95,12 @@ def analyze(frame, timeframe, clock):
             'cycles':cycles, 'price_confirmation':confirmation}
 
 
-def observe_pair(frames, clock):
+def observe_pair(frames, clock, *, display_revision=1):
     """Retain a bounded input so saved observations can be reproduced exactly."""
     result = {'schema':'public_time_analysis_context_v1', 'evaluated_at':clock,
               'scope':'supplemental_not_grade_or_ranking', 'timeframes':{}}
+    if display_revision == 2:
+        result['display_revision'] = 2
     for tf, limit in MAX_BARS.items():
         source = frames.get(tf, {}) if isinstance(frames, dict) else {}
         if not isinstance(source, dict):
@@ -113,6 +119,8 @@ def observe_pair(frames, clock):
 
 def validate_pair(value, clock):
     if (not isinstance(value, dict) or value.get('schema') != 'public_time_analysis_context_v1'
+            or type(value.get('display_revision', 1)) is not int
+            or value.get('display_revision', 1) not in (1, 2)
             or value.get('evaluated_at') != clock or value.get('scope') != 'supplemental_not_grade_or_ranking'
             or not isinstance(value.get('timeframes'),dict)
             or set(value['timeframes']) != set(MAX_BARS)):
@@ -125,6 +133,8 @@ def swing_line(value):
     """A restrained supplement to a saved swing report, never a trade signal."""
     if not isinstance(value,dict):
         return '日足の時間参考：未確認'
+    if value.get('display_revision') == 2:
+        return research_display(value)
     daily = value.get('timeframes',{}).get('d1',{}).get('observation',{})
     if daily.get('status') != 'observed':
         return '日足の時間参考：保存足不足または未確認'
@@ -142,20 +152,20 @@ def swing_line(value):
 
 def research_v2(frame, timeframe, clock):
     """Independent research observation with explicit, inclusive interval lengths."""
-    legacy = analyze(frame, timeframe, clock)
+    legacy = analyze(frame, timeframe, clock, research=True)
     result = {'schema': 'time_analysis_research_v2', 'timeframe': timeframe,
               'observed_at': clock, 'status': legacy['status'], 'anchors': [],
               'basic': [], 'equal_time': [], 'cycles': [],
               'direction': 'unconfirmed', 'price_confirmation': legacy['price_confirmation']}
     if legacy['status'] != 'observed':
         return result
-    counts = (9, 17, 21, 26, 33, 37, 42, 52, 55, 65, 76, 90)
+    counts = RESEARCH_COUNTS
     bars = frame['bars']
     pivots = _pivots(bars)
     for pivot in pivots:
         confirmed = bars[pivot['index']+2]
         pivot['confirmed_at'] = confirmed.get('session_end_utc', confirmed['timestamp'] +
-                                              (86400 if timeframe == 'd1' else 604800))
+                                              BAR_SECONDS[timeframe])
     latest = {kind: next((p for p in reversed(pivots) if p['kind'] == kind), None)
               for kind in ('high', 'low')}
     result['anchors'] = [p for p in latest.values() if p is not None]
@@ -202,3 +212,26 @@ def research_v2(frame, timeframe, clock):
                                           nearby_pivots=[p['timestamp'] for p in pivots
                                                          if abs(p['index']-(len(bars)-1-lag)) <= 1]))
     return result
+
+def research_display(context):
+    """Render v2 only for new snapshots carrying an explicit display revision."""
+    labels = {'high': '高値', 'low': '安値'}
+    notes = []
+    for timeframe, label in (('d1', '日足'), ('w1', '週足')):
+        frame = context.get('timeframes', {}).get(timeframe, {}).get('source')
+        result = research_v2(frame, timeframe, context.get('evaluated_at'))
+        if result['status'] != 'observed':
+            notes.append(f'{label}未確認')
+            continue
+        basic = [f"{x['age_inclusive']}本目（基本数値{sorted(x['counts'], key=lambda n: (abs(n-x['age_inclusive']), n))[0]}付近）"
+                 for x in result['basic'] if x['counts']]
+        if any(x['near'] for x in result['equal_time']):
+            basic.append('対等時間候補')
+        cycle = next((x for x in result['cycles'] if x['near']), None)
+        if cycle:
+            basic.append(f"{labels[cycle['start_kind']]}→{labels[cycle['end_kind']]}の周期候補")
+        confirmation = {'above_previous_high': '前足高値を終値で上抜け',
+                        'below_previous_low': '前足安値を終値で下抜け',
+                        'none': '前足高安の終値突破なし'}[result['price_confirmation']]
+        notes.append(f"{label} " + '・'.join(basic or ['節目候補なし']) + f"（{confirmation}）")
+    return '時間分析の参考（両端込み・Monitor近似） ' + '／'.join(notes) + '。節目だけでは転換・加速や売買方向は確定しない。'

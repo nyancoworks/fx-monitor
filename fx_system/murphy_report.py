@@ -376,7 +376,8 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
         if event := span.get('signal_event'):
             lines.append(f'- **時間分析** {base_tf}のスパン信号変化から確定足{event["age_bars"]}本')
         if strategy == 'swing' and time_context:
-            lines.append(f'- **日足の時間分析** {swing_line(time_context)}')
+            label = '時間分析' if (time_context or {}).get('display_revision') == 2 else '日足の時間分析'
+            lines.append(f'- **{label}** {swing_line(time_context)}')
     change = _previous_change(previous, include_plan_status=True)
     lines.append(f'- **前回比** {change[:130] if compact else change}')
     return {'pair': pair, 'strategy': strategy, 'heading': heading,

@@ -411,7 +411,7 @@ def build_murphy_outlook(pairs, quality, *, evaluated_at, economic_calendar=None
         rows.append({'pair': pair, 'strategy_assessments': assessments,
                      'w1_history': {'verified': weekly.get('verified') is True,
                                     'observed_count': len(weekly.get('bars', []))}})
-        time_context[pair] = observe_pair(frames, clock)
+        time_context[pair] = observe_pair(frames, clock, display_revision=2)
     counts = Counter(record['assessment'] for record in records)
     outlook = {'schema': 'scheduled_outlook_v1', 'evaluated_at': clock,
                'murphy_profile_version': 2, 'advisory_only': True,
