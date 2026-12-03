@@ -111,7 +111,7 @@ def refresh(record):
                        if frames[tf].get('direction') not in (None, direction)]
             condition = '下位足のSBと青色スパンの継続を確認'
             if correction:
-                condition = '押し目・戻り：下位足のSBと青色スパンの回復を確認'
+                condition = '主軸の調整中：下位足の短期反応を確認（元トレンドへの復帰は未確認）'
             plan['status'] = 'waiting'
             # Prefer the most recent confirmed timing observation.
             candidates = sorted((frames[tf] for tf in (timing_tf, setup_tf)
