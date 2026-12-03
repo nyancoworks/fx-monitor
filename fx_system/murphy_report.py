@@ -315,6 +315,34 @@ def _concentration(rows):
     return '｜'.join(notes)
 
 
+def _profit_outlook(record, ready, places):
+    plan = record['price_plan']
+    if not ready:
+        return '条件成立時に再評価'
+    tf = record['reference_timeframe']
+    if plan['target'] is not None:
+        return f"第1目安 {plan['target']:.{places}f}（{tf.upper()}センター）｜第2は次の確定足で再評価"
+    frame = record.get('murphy_inputs', {}).get(tf, {})
+    sign = 1 if record['direction'] == 'long' else -1
+    side = 'upper' if sign == 1 else 'lower'
+    levels = []
+    if frame.get('status') == 'available' and frame.get('sb_phase') in (
+            'trend', 'expanding_trend', 'gradual_trend'):
+        for sigma in ('1', '2', '3'):
+            value = frame.get('bands', {}).get(sigma, {}).get(side)
+            if value is not None and sign*(value-plan['entry']) > 0:
+                label = f'{value:.{places}f}'
+                if label != f"{plan['entry']:.{places}f}" and label not in [v for v, _ in levels]:
+                    levels.append((label, sigma))
+    if not levels:
+        return f'動的管理｜{tf.upper()}確定足でトレンド継続を再確認'
+    parts = [f'第{i}観測 {value}（{tf.upper()}順行{sigma}σ）'
+             for i, (value, sigma) in enumerate(levels[:2], 1)]
+    if len(parts) == 1:
+        parts.append('第2は次の確定足で再評価')
+    return '／'.join(parts)
+
+
 def _delivery_card(record, time_context, previous, events, *, compact=False):
     pair, strategy = record['pair'], record['strategy']
     plan = record['price_plan']
@@ -341,14 +369,14 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     if plan['reward_pips'] is not None:
         metrics += f'｜想定利益幅 {_number(plan["reward_pips"])} pips｜RR 1:{_number(plan["rr"])}（費用前）'
     else:
-        metrics += '｜想定利益幅・RR 未確定'
+        metrics += '｜固定目標RRなし' if ready else '｜RRは条件成立後に評価'
     risk = plan.get('risk_pips')
     if ready and risk and 0 < risk < 5:
         metrics += f'｜狭い撤退幅・仮定往復1 pipで幅の{100/risk:.0f}%（参照価格基準）'
     lines = [
         f'### {heading}',
         f'- **{marker}{status}**｜仕掛け条件 {signal}',
-        f'- **{entry_label}** {price("entry")}｜**損切り** {price("stop")}｜**利確目安** {price("target")}',
+        f'- **{entry_label}** {price("entry")}｜**損切り** {price("stop")}｜**利益の目安** {_profit_outlook(record, ready, places)}',
         f'- **幅・RR** {metrics}',
     ]
     reference = (f'{price("current")}（{plan["price_timeframe"].upper()} {_clock(plan["price_closed_at"])}確定）'
@@ -458,7 +486,9 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
     lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷損切り幅（正のpips）で負担割合を確認。'
                  '幅が狭いほど同じ費用の影響が大きくなります。')
     lines.append('**保有の見直し** 主軸と下位足で継続根拠を確認し、各カードの損切りを撤退目安とする。'
-                 '利確が未確定の場合は次の確定足で見直す。利益保護・トレンド終了・再エントリーの候補は隔離検証中。')
+                 '順行バンドは到達時に勢いを確認する観測点。主軸終値が順行1σの外で青色スパン・遅行も順行なら保有継続を観察。'
+                 '含み益があり終値が1σの内側なら、下位足の青色スパンで撤退水準を有利側へ更新できるか確認。'
+                 '終値がセンターと青色スパンの両方を逆抜けしたら最終撤退候補。これらの保護・撤退は隔離評価中。')
     lines.append('時間足の矢印 ↑上向き・↓下向き・→優位方向なし・？未確認。')
     if not compact:
         lines.append('強弱ゲージの中央はゼロ、両端は各ペア内の最大絶対値。矢印は前の同期間との差。')
