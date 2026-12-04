@@ -4,7 +4,7 @@ import json
 import unittest
 
 from fx_system.monitor_pairs import PAIR_KEYS
-from fx_system.murphy_report import _card
+from fx_system.murphy_report import _card, _delivery_card
 from fx_system.murphy_profile import TIMEFRAMES, assess, capture, refresh, selected
 from fx_system.saved_economic_calendar import build_outlook_with_saved_calendar
 from fx_system.scheduled_outlook import build_murphy_outlook
@@ -114,12 +114,21 @@ class MurphyProfileTest(unittest.TestCase):
             self.assertIn(f"損切り** {record['price_plan']['stop']:.{places}f}", card['text'])
             self.assertIn('W1↑ D1↑ H4↑ H1↑ M15↑', card['text'])
             self.assertIn('通貨強弱未確認', card['text'])
-            self.assertIn('分析時に成立', card['text'])
+            self.assertIn('分析時に成立｜仕掛け可否は報告時未確認', card['text'])
         body = delivery['report_text']
         self.assertLess(body.index('通貨集中の注意'), body.index('スイング TOP3'))
         self.assertIn('報告を確認した時点の仕掛け可否は未確認', body)
         self.assertIn('政策資料・公式日程', body)
         self.assertLessEqual(len(body.encode('utf-8')), 16_000)
+
+    def test_delivery_distinguishes_a_saved_stop_from_waiting(self):
+        row = deepcopy(selected(self.outlook)[0])
+        row['ready_to_consider'] = False
+        row['price_plan']['status'] = 'stopped'
+        body = _delivery_card(row, None, {}, [])['text']
+        self.assertIn('見送り（保存価格が撤退水準に到達）', body)
+        self.assertIn('分析時に失効', body)
+        self.assertNotIn('分析時に成立', body)
 
     def test_delivery_falls_back_to_plain_text_at_size_limit(self):
         outlook = deepcopy(self.outlook)

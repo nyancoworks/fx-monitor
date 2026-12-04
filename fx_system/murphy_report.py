@@ -359,9 +359,15 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     pending = record['assessment'] == 'evaluation_pending'
     ready = record['ready_to_consider'] and plan['status'] == 'ready'
     status = '評価保留' if pending else direction if ready else f'待機（{direction}候補）'
-    if not record['direction'] and not (pending or ready):
+    if not pending and plan['status'] == 'stopped':
+        status = '見送り（保存価格が撤退水準に到達）'
+    elif not record['direction'] and not (pending or ready):
         status = '待機'
     signal = '分析時に成立' if ready else '評価保留' if pending else '確認待ち'
+    if ready:
+        signal += '｜仕掛け可否は報告時未確認'
+    elif not pending and plan['status'] == 'stopped':
+        signal = '分析時に失効'
     marker = '' if compact else {'買い': '🟢 ', '売り': '🔴 '}.get(status, '⚪ ')
     heading = f'{pair[:3]}/{pair[3:]}｜{LABELS[strategy]}｜{record["grade"] or "評価なし"}'
     entry_label = 'エントリー目安' if ready else '条件確認の基準'
@@ -384,8 +390,9 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     condition = record['entry_condition']
     if compact:
         condition = condition[:160]
+    check = '｜現値・気配・参照足以降の高安を確認。撤退水準到達済みなら見送り' if ready else ''
     lines.extend((
-        f'- **参考価格** {reference}｜確認時は現値と撤退到達を再照合',
+        f'- **参考価格** {reference}{check}',
         f'- **仕掛け条件** {condition}',
     ))
     if events:
@@ -482,11 +489,11 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
     if caution := _concentration(rows):
         lines.append(f'**通貨集中の注意** {caution}')
     lines.append('**報告を確認した時点の仕掛け可否は未確認。** 参考価格は保存確定足。'
-                 '現値・最新確定足・売買気配を確認し、撤退水準到達や仕掛け条件消失時は再評価。')
+                 '仕掛け条件が消失していれば見送り。')
     lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷損切り幅（正のpips）で負担割合を確認。'
                  '幅が狭いほど同じ費用の影響が大きくなります。')
     lines.append('**保有の見直し** 主軸と下位足で継続根拠を確認し、各カードの損切りを撤退目安とする。'
-                 '順行バンドは到達時に勢いを確認する観測点。主軸終値が順行1σの外で青色スパン・遅行も順行なら保有継続を観察。'
+                 '下位足の撤退到達と主軸の根拠消失は別に確認。順行バンドは勢いの観測点。主軸終値が順行1σの外で青色スパン・遅行も順行なら保有継続を観察。'
                  '含み益があり終値が1σの内側なら、下位足の青色スパンで撤退水準を有利側へ更新できるか確認。'
                  '終値がセンターと青色スパンの両方を逆抜けしたら最終撤退候補。これらの保護・撤退は隔離評価中。')
     lines.append('時間足の矢印 ↑上向き・↓下向き・→優位方向なし・？未確認。')
