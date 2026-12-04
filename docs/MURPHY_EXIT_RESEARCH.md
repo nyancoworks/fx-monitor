@@ -17,6 +17,27 @@ retain their original hashes.
 | [Trading Tester PLUS](https://www.xfine.info/ttplus/) | Multi-timeframe practice and repeatable replay of an observed market interval using SB, Span Model and supported tools. |
 | Developer's public examples [SB market phases](https://real-int.jp/articles/902), [red span](https://real-int.jp/articles/895), [span signals](https://real-int.jp/articles/503), [SB lines](https://real-int.jp/articles/2589) | Examples illustrate identifying the dominant direction, red-span turns, grace-period highs/lows, and the speed and direction of a trend. They are qualitative references and chart examples. |
 
+## Public video follow-up — 2026-12-04
+
+Toshihiko Masaki (Murphy) used an EUR/USD H1 replay to illustrate MACD as a
+supplement to Super Bollinger, Span Model and time analysis. The timestamps
+below refer to the public transcript. The replay illustrates decision-making.
+It does not establish fills, the indicator's smoothing settings, or
+cost-adjusted performance across pairs. [Public video](https://www.youtube.com/watch?v=RS0O-8Mt9FQ)
+
+| Time | Explanation in the video | Use in existing Monitor evaluation |
+| --- | --- | --- |
+| [1:40–4:32](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=100s), [6:31–7:19](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=391s) | The blue bars' position relative to zero gives a slower directional reading. Their relation to the red signal line gives a shorter-term reading on the same H1 chart. The two-line display illustrates the crossing. | The display comparison suggests that the blue bars represent the MACD line. Track a MACD-line zero crossing separately from a line/signal crossing. The latter corresponds to a zero crossing of the Monitor histogram (line minus signal) for the same input and settings. The video's smoothing settings are unverified. |
+| [16:23–19:40](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=983s) | A prior-bar-low trail was reached by a wick while the closing-price +1σ condition still allowed the long to continue. Murphy explains his preference for closing-price decisions. | In the four existing initial-stop comparisons, look for same-ID cases where a stop is touched before confirmed trend withdrawal. Use observable price evidence to check subsequent continuation. Preserve each model's gap and intrabar ordering rules. |
+| [17:22–19:40](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=1042s), [27:09–28:23](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=1629s) | The +1σ example illustrates keeping exposure through a pullback until a closing-price departure. In a later short example Murphy prioritizes Super Bollinger when the signals are hard to read. | Compare the existing directional 1σ exit with the two controls and other tracked exits on the same IDs. Review giveback, trend capture and cost-adjusted outcomes. |
+| [16:48–16:56](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=1008s), [31:03–31:19](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=1863s) | Murphy discusses splitting management between stops and illustrates taking part of the profit while managing the remainder at +1σ. | Use this as context for interpreting existing profit-protection results. The example supplies no performance estimate for a split exit. |
+| [30:02–30:44](https://www.youtube.com/watch?v=RS0O-8Mt9FQ&t=1802s) | Murphy first discusses closing a short after a close above the referenced line, then considers a long separately as the setup develops. | Record withdrawal and any subsequent opposite-direction confirmation as separate events. Attribute an opposite entry only where contemporaneous evidence supports it. |
+
+Apply these observations when reviewing the four existing initial-stop methods
+and seven existing exit models. Compare matched signal IDs at a common cutoff
+and use the cost sensitivity and acceptance criteria below. This follow-up
+documents observations for review within the existing models.
+
 ## Exit definitions, version 1
 
 | Public principle | Separate Monitor variant |
