@@ -270,6 +270,18 @@ def save_snapshot(root, run_id, source_commit):
     (root/'data/run-diagnostics.json').write_bytes(diagnostic)
     (root/'data/run-diagnostics.json').chmod(0o600)
     delivery = build_delivery_report(task_report, json.loads(diagnostic))
+    from .delivery_evidence import encode_summary, summarize
+    summary_path = root/'data/delivery-evidence.json'
+    if summary_path.is_symlink() or not summary_path.resolve().is_relative_to(root):
+        raise ValueError('delivery evidence must remain private')
+    shard = None
+    if evidence_paths:
+        try:
+            shard = json.loads((root/evidence_paths[0]).read_bytes())
+        except (ValueError, OSError):
+            pass
+    summary_path.write_text(encode_summary(summarize(shard, delivery)), encoding='utf-8')
+    summary_path.chmod(0o600)
     delivery_path = root/'data/delivery-report.json'
     delivery_path.write_text(json.dumps(delivery, ensure_ascii=False, sort_keys=True) + '\n')
     delivery_path.chmod(0o600)
@@ -297,7 +309,8 @@ def save_snapshot(root, run_id, source_commit):
     staged_paths = ['data/cache.json', 'data/latest.json', 'data/source.json',
                     'data/currency-strength.json', 'data/run-diagnostics.json',
                     'data/strategy-report.json', 'data/scenario-continuity.json',
-                    'data/report-slot.json', 'data/task-report.json', 'data/delivery-report.json']
+                    'data/report-slot.json', 'data/task-report.json', 'data/delivery-report.json',
+                    'data/delivery-evidence.json']
     if history_path.exists():
         staged_paths.append('data/time-history.json')
     staged_paths.extend(evidence_paths)
