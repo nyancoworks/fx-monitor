@@ -38,11 +38,11 @@ class PrivateGitError(ValueError):
         self.reason = reason
 
 
-def git(root, *args):
+def git(root, *args, timeout=None):
     operation = args[0] if args[0] != '-c' else 'commit'
     try:
         result = subprocess.run(['git', '-C', str(root), *args], capture_output=True,
-                                timeout=120 if operation == 'push' else 30)
+                                timeout=timeout if timeout is not None else (120 if operation == 'push' else 30))
     except subprocess.TimeoutExpired:
         raise PrivateGitError(operation, 'git_timeout') from None
     except OSError:
@@ -52,10 +52,20 @@ def git(root, *args):
     return result.stdout.decode().strip()
 
 
-def push_snapshot(root):
+def push_snapshot(root, *, deadline=None):
     expected = git(root, 'rev-parse', 'HEAD')
+    timeout = None
+    if deadline is not None:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            raise PrivateGitError('push', 'partial_delivery_deadline_elapsed')
+        timeout = min(120, remaining)
     try:
-        git(root, 'push', 'origin', 'HEAD:refs/heads/main')
+        args = ('push', 'origin', 'HEAD:refs/heads/main')
+        if timeout is None:
+            git(root, *args)
+        else:
+            git(root, *args, timeout=timeout)
     except PrivateGitError as failure:
         if failure.operation != 'push' or failure.reason != 'git_timeout':
             raise
@@ -229,8 +239,6 @@ def save_snapshot(root, run_id, source_commit):
                     if row.get('strategy') == 'swing' and row.get('daily_swing_version') == 1}
     task_report = build_task_report(strategy_report, compact, slot, continuity, swing_records,
                                     outlook=snapshot.get('scheduled_outlook'))
-    (root/'data/task-report.json').write_text(json.dumps(task_report,ensure_ascii=False,sort_keys=True,allow_nan=False)+'\n')
-    (root/'data/task-report.json').chmod(0o600)
     # Save a bounded diagnostic view in the same private Git push.
     # The public stage log and monitoring assessment stay unchanged. A new run
     # with no report is explicitly unavailable, never a prior run's success.
@@ -247,11 +255,13 @@ def save_snapshot(root, run_id, source_commit):
                                    returncode=returncode, env=os.environ)
     diagnostic_view = json.loads(diagnostic)
     evidence_paths = []
+    isolated = diagnostic_view['validation'].get('isolated_pairs', {})
     if diagnostic_view['validation']['passed']:
         from .evaluation_evidence import write_evidence
         try:
             evidence_paths, evidence = write_evidence(
-                root, snapshot, source, strategy_report['snapshot_git_blob_sha'])
+                root, snapshot, source, strategy_report['snapshot_git_blob_sha'],
+                isolated_pairs=isolated)
         except (ValueError, KeyError, TypeError, OSError):
             evidence = {'status': 'unavailable'}
     else:
@@ -269,7 +279,18 @@ def save_snapshot(root, run_id, source_commit):
     diagnostic = json.dumps(diagnostic_view, sort_keys=True).encode()
     (root/'data/run-diagnostics.json').write_bytes(diagnostic)
     (root/'data/run-diagnostics.json').chmod(0o600)
-    delivery = build_delivery_report(task_report, json.loads(diagnostic))
+    if isolated:
+        task_report['isolated_pairs'] = sorted(isolated)
+        if task_report['status'] == 'saved':
+            names = '、'.join(pair[:3]+'/'+pair[3:] for pair in sorted(isolated))
+            header, _, remainder = task_report['report_text'].partition('\n')
+            task_report['report_text'] = (
+                f'{header}\n\n**一部評価保留** {names}（必須足欠損）。候補順位は正常ペア内。'
+                f'継続監視は該当ペアを保留。通貨強弱は検証済みH1を使用。\n{remainder}')
+    (root/'data/task-report.json').write_text(
+        json.dumps(task_report, ensure_ascii=False, sort_keys=True, allow_nan=False)+'\n')
+    (root/'data/task-report.json').chmod(0o600)
+    delivery = build_delivery_report(task_report, json.loads(diagnostic), now=int(time.time()))
     from .delivery_evidence import encode_summary, summarize
     summary_path = root/'data/delivery-evidence.json'
     if summary_path.is_symlink() or not summary_path.resolve().is_relative_to(root):
@@ -280,7 +301,12 @@ def save_snapshot(root, run_id, source_commit):
             shard = json.loads((root/evidence_paths[0]).read_bytes())
         except (ValueError, OSError):
             pass
-    summary_path.write_text(encode_summary(summarize(shard, delivery)), encoding='utf-8')
+    summary = summarize(shard, delivery)
+    if isolated and delivery['status'] == 'saved' and summary['status'] != 'saved':
+        delivery.update(status='unavailable', report_text=None)
+        delivery.pop('isolated_pairs', None)
+        summary = summarize(shard, delivery)
+    summary_path.write_text(encode_summary(summary), encoding='utf-8')
     summary_path.chmod(0o600)
     delivery_path = root/'data/delivery-report.json'
     delivery_path.write_text(json.dumps(delivery, ensure_ascii=False, sort_keys=True) + '\n')
@@ -321,7 +347,10 @@ def save_snapshot(root, run_id, source_commit):
     git(root, '-c', 'user.name=github-actions[bot]', '-c',
         'user.email=41898286+github-actions[bot]@users.noreply.github.com',
         'commit', '-m', 'Save scheduled FX observations')
-    push_snapshot(root)
+    if delivery.get('isolated_pairs'):
+        push_snapshot(root, deadline=delivery['target_scheduled_for'])
+    else:
+        push_snapshot(root)
     # Reuse the acknowledged snapshot push; long-term storage must not add a
     # second remote read just to establish which input was already saved.
     receipt = root/'.private-run'/run_id/'snapshot.receipt.json'
@@ -382,7 +411,20 @@ def main():
                         'event':os.environ.get('GITHUB_EVENT_NAME')},stream)
                 marker.chmod(0o600)
         if args.stage == 'refresh' and not enabled():
+            from .report_slot import build_slot
             env = prepare_optional_calendar(root, run_id, env)
+            env.pop('FX_COLLECTION_TARGET', None)
+            marker = logs/'collection-start.json'
+            if not marker.is_symlink() and marker.resolve().is_relative_to(root):
+                try:
+                    start = json.loads(marker.read_bytes()) if marker.stat().st_size <= 4096 else None
+                except (OSError, ValueError):
+                    start = None
+                clock = int(time.time())
+                slot = build_slot(start, {'run_id': int(run_id), 'source_commit': commit,
+                                  'source_repository': CODE_REPOSITORY, 'evaluated_at': clock}, '0'*40)
+                if slot['status'] == 'assigned':
+                    env['FX_COLLECTION_TARGET'] = str(slot['target_scheduled_for'])
         if enabled():
             from .acceptance_replay import read
             clock = read(root, 'clock.json')

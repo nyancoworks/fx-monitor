@@ -18,7 +18,8 @@ def summarize(shard, delivery):
                   status='unavailable', event_count=0, events=[])
     if (delivery.get('status') != 'saved' or not isinstance(shard, dict)
             or shard.get('schema') != 'murphy_exit_research_v1'
-            or shard.get('source') != source or shard.get('snapshot_blob') != blob):
+            or shard.get('source') != source or shard.get('snapshot_blob') != blob
+            or shard.get('isolated_pairs', []) != delivery.get('isolated_pairs', [])):
         return result
     for series, family in (('events', 'current'), ('isolated_exit_research_v1', 'exit_research'),
                            ('initial_stop_research_v1', 'initial_stop_research')):
@@ -33,6 +34,8 @@ def summarize(shard, delivery):
             if kind in ('confirmed', 'reentry') and event.get('plan', {}).get('stop') is not None:
                 row['initial_stop'] = event['plan']['stop']
             result['events'].append(row)
+    if delivery.get('isolated_pairs'):
+        result['isolated_pairs'] = delivery['isolated_pairs']
     result.update(status='saved', event_count=len(result['events']))
     return result
 

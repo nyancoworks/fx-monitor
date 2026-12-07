@@ -238,14 +238,20 @@ def build_task_report(report, strength, slot, continuity, swing_records=None, *,
                 'status':'unavailable', 'report_text':None, 'sections':{}}
 
 
-def build_delivery_report(task_report, diagnostic):
+def build_delivery_report(task_report, diagnostic, *, now=None):
     """Keep the notification input small and bind it to validated storage."""
     source = task_report.get('source')
     blob = task_report.get('snapshot_git_blob_sha')
     target = task_report.get('target_scheduled_for')
     text = task_report.get('report_text')
+    isolated = diagnostic.get('validation', {}).get('isolated_pairs', {})
+    partial_ready = (not isolated or (
+        task_report.get('isolated_pairs') == sorted(isolated)
+        and diagnostic.get('evaluation_evidence', {}).get('status') == 'saved'
+        and type(now) is int and type(target) is int and now < target))
     ready = (
-        task_report.get('status') == 'saved'
+        partial_ready
+        and task_report.get('status') == 'saved'
         and type(target) is int and target > 0
         and isinstance(text, str) and bool(text.strip())
         and len(text.encode('utf-8')) <= 16_000
@@ -257,4 +263,5 @@ def build_delivery_report(task_report, diagnostic):
     return {'schema': 'saved_delivery_report_v1', 'source': source,
             'snapshot_git_blob_sha': blob, 'target_scheduled_for': target,
             'status': 'saved' if ready else 'unavailable',
-            'report_text': text if ready else None}
+            'report_text': text if ready else None,
+            **({'isolated_pairs': sorted(isolated)} if ready and isolated else {})}

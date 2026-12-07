@@ -15,7 +15,7 @@ from .provenance import record, reconcile_existing, assess_feed_consistency, key
 from .data_quality import evaluate_pair
 from .acquisition import request_plan, h1_recovery_needed, rebuild_verified_h1, retry_after_seconds
 from .gap_recovery import reconcile, request_window
-from .catchup import needs_m5_catchup
+from .catchup import needs_m5_catchup, retry_window_open
 from .minute_quota import MinuteQuota
 from .saved_economic_calendar import build_outlook_with_saved_calendar
 from .indicator_inputs import contiguous_indicator_frames
@@ -379,25 +379,41 @@ def _refresh(ny=None):
         print(name,"READY" if ok else "NOT_READY",json.dumps({tf:{"ok":v["ok"],"count":v["count"]} for tf,v in checks.items()}),flush=True)
     # One bounded final M5 catch-up pass: earlier pairs may become stale while
     # the remaining pairs are fetched. Never bypass provider budgets or cooldowns.
+    target = os.getenv("FX_COLLECTION_TARGET", "")
+    # Allow a late data repair only with an assigned slot. Keep 45 seconds
+    # for final analysis/validation and publication after the acquisition.
+    retry_deadline = deadline
+    if target.isdecimal():
+        retry_deadline = min(deadline, time.monotonic() + int(target) - time.time() - 45)
     for name,data in result["pairs"].items():
         attempt=data.get("acquisition",{}).get("m5",{})
         first_request=attempt.get("request_as_of")
         catchup_now=int(time.time())
         expected=(catchup_now//300-1)*300
-        if not needs_m5_catchup(first_request,catchup_now,data["decision_data"]["provenance"]):
+        provenance = data["decision_data"]["provenance"]
+        missing = []
+        if target.isdecimal():
+            verified_rows = [bar for bar in data["decision_data"]["raw"]["m5"]
+                             if provenance.get(f'm5:{bar["timestamp"]}') == "Twelve Data"]
+            missing = missing_recent_m5(verified_rows, catchup_now)
+        if not needs_m5_catchup(first_request, catchup_now, provenance, missing_recent=missing):
             continue
         if (budget.get("provider_daily_exhausted") or budget["credits"]>=DAILY_LIMIT-DAILY_RESERVE
-                or time.monotonic()<provider_blocked_until or time.monotonic()+20>=deadline):
+                or time.monotonic()<provider_blocked_until
+                or not retry_window_open(time.monotonic(), retry_deadline, 0)):
             print("M5_CATCHUP",json.dumps({"pair":name,"status":"skipped","reason":"budget_cooldown_or_deadline"}),flush=True)
             continue
-        if minute_quota.delay(time.monotonic())>0:
-            delay=minute_quota.delay(time.monotonic())
-            if time.monotonic()+delay+20>=deadline:
+        delay = minute_quota.delay(time.monotonic())
+        if delay > 0:
+            if not retry_window_open(time.monotonic(), retry_deadline, delay):
                 print("M5_CATCHUP",json.dumps({"pair":name,"status":"skipped","reason":"rate_window_deadline"}),flush=True)
                 continue
             if delay:time.sleep(delay)
             minute_window=time.monotonic()
             requests_this_minute=0
+        if (not retry_window_open(time.monotonic(), retry_deadline, 0)
+                or time.strftime("%Y-%m-%d", time.gmtime()) != budget["utc_day"]):
+            continue
         budget["requests"]+=1
         budget["credits"]+=1
         requests_this_minute+=1

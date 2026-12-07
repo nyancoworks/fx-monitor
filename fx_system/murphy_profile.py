@@ -45,9 +45,12 @@ def observation(frame, tf, clock, quality):
 
 def capture(data, quality, clock):
     frames = data.get('standard_technical_frames', {})
-    return {tf: observation(frames.get(tf, {}), tf, clock,
-                            quality.get('timeframes', {}).get(tf, {}))
-            for tf in ('w1', 'd1', 'h4', 'h1', 'm15', 'm5')}
+    inputs = {tf: observation(frames.get(tf, {}), tf, clock,
+                              quality.get('timeframes', {}).get(tf, {}))
+              for tf in ('w1', 'd1', 'h4', 'h1', 'm15', 'm5')}
+    if data.get('decision_quality', {}).get('m5_publication', {}).get('missing_timestamps'):
+        inputs['m5']['required_gap'] = True
+    return inputs
 
 
 def assess(pair, strategy, clock, inputs, strength):
@@ -55,7 +58,7 @@ def assess(pair, strategy, clock, inputs, strength):
     # M5 is a price observation only for swing, whose timing remains H1/M15.
     if strategy == 'swing':
         context['m5'] = {key: value for key, value in inputs['m5'].items()
-                         if key in ('closed_at', 'close', 'status', 'latest_closed_missing')}
+                         if key in ('closed_at', 'close', 'status', 'latest_closed_missing', 'required_gap')}
     return refresh({
         'method_version': METHOD, 'pair': pair, 'strategy': strategy, 'evaluated_at': clock,
         'murphy_inputs': context, 'currency_strength_context': deepcopy(strength) or {},
@@ -152,9 +155,10 @@ def refresh(record):
             reason = condition = '転換の方向確認待ち'
 
     missing = [tf.upper() for tf in frames if tf != 'w1' and frames[tf].get('latest_closed_missing')]
-    if missing:
+    if missing or frames['m5'].get('required_gap') is True:
         state, grade, direction, ready = 'evaluation_pending', None, None, False
-        reason = condition = '最新確定足未確認 ' + '・'.join(missing)
+        reason = condition = ('最新確定足未確認 ' + '・'.join(missing)
+                              if missing else 'M5必須足欠損')
         plan = dict.fromkeys(plan)
         plan['status'] = 'unavailable'
 

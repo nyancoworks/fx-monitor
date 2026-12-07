@@ -23,7 +23,7 @@ def digest(value):
     return hashlib.sha256(encode(value)).hexdigest()
 
 
-def write_evidence(root, snapshot, source, blob):
+def write_evidence(root, snapshot, source, blob, *, isolated_pairs=()):
     clock = source['evaluated_at']
     key_path = f'{PREFIX}/state.json'
     directory = root / PREFIX
@@ -59,18 +59,22 @@ def write_evidence(root, snapshot, source, blob):
     stop_slots = state.setdefault('initial_stop_slots_v1', {})
     stop_events = []
     span_events, seen_series = [], set()
+    paused = state.get('isolated_pair_clocks', {})
     for row in rows:
+        if row['pair'] in isolated_pairs:
+            continue
+        previous_clock = paused.get(row['pair'], state['clock'])
         pair = snapshot['pairs'][row['pair']]
         data = pair.get('decision_data', {})
         start = len(events)
         advance(state['slots'], events, row, data, clock,
-                previous_clock=state['clock'], price_reference=blob)
+                previous_clock=previous_clock, price_reference=blob)
         frames = pair.get('standard_technical_frames', {})
         shadow_advance(shadow_slots, isolated_exits, row, frames, data, clock,
                        [event for event in events[start:] if event['event'] == 'confirmed'],
-                       state['clock'], blob)
+                       previous_clock, blob)
         stop_advance(stop_slots, stop_events, row, data, clock, events[start:],
-                     state['clock'], blob)
+                     previous_clock, blob)
         for tf, observed in row.get('murphy_inputs', {}).items():
             key = f"{row['pair']}/{tf}"
             frame = frames.get(tf, {})
@@ -90,7 +94,7 @@ def write_evidence(root, snapshot, source, blob):
                 span_observations.append(dict(item, pair=row['pair'], timeframe=tf))
         for rule, comparison in candidates(row, alignment):
             advance(research_slots.setdefault(rule, {}), research_events.setdefault(rule, []),
-                    comparison, data, clock, previous_clock=state['clock'], price_reference=blob,
+                    comparison, data, clock, previous_clock=previous_clock, price_reference=blob,
                     exit_research=False)
     batch = {'schema': VERSION, 'source': source, 'snapshot_blob': blob,
              'previous': state['hash'], 'events': events, 'isolated_entry_research': research_events,
@@ -108,6 +112,12 @@ def write_evidence(root, snapshot, source, blob):
                  'simulation_revision': EXIT_EVALUATION_REVISION,
                  'intrabar_policy': 'entry_at_open_stop_before_target_if_both_touched',
                  'open_valuation': 'last_verified_closed_m5_on_contiguous_path'}}
+    if isolated_pairs:
+        batch['isolated_pairs'] = sorted(isolated_pairs)
+        state['isolated_pair_clocks'] = {pair: paused.get(pair, state['clock'])
+                                        for pair in isolated_pairs}
+    else:
+        state.pop('isolated_pair_clocks', None)
     raw = encode(batch)
     month = datetime.fromtimestamp(clock, timezone.utc).strftime('%Y-%m')
     shard = f'{PREFIX}/{month}/{clock}.json'

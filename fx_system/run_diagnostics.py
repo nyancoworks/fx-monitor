@@ -36,6 +36,17 @@ def build_diagnostics(snapshot_bytes, source, *, validation_log='', returncode=N
                     or passed != (len(failures) == 0)
                     or type(returncode) is not int or passed != (returncode == 0)):
                 raise ValueError('inconsistent validation report')
+            isolated = report.get('isolated_pairs', {})
+            from .monitor_pairs import PAIR_KEYS
+            if (not isinstance(isolated, dict) or not set(isolated) <= set(PAIR_KEYS)
+                    or len(isolated) == len(PAIR_KEYS) or (isolated and not passed)
+                    or any(not isinstance(reasons, list) or not reasons
+                           or any(not isinstance(reason, str) for reason in reasons)
+                           for reasons in isolated.values())):
+                raise ValueError('invalid isolated pairs')
+            if isolated:
+                validation['isolated_pairs'] = {pair: [bounded(reason) for reason in reasons]
+                                                for pair, reasons in isolated.items()}
             validation.update(report_status='available', passed=passed,
                               failures=[bounded(x) for x in failures[:128]], failure_count=len(failures))
         except (ValueError, KeyError, TypeError):
