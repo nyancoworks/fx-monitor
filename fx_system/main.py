@@ -27,8 +27,8 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 CACHE=storage_root(ROOT)/"data/cache.json"
 OUTPUT=storage_root(ROOT)/"data/latest.json"
 _NY_CAPTURE=None
-DAILY_LIMIT=800
-DAILY_RESERVE=80
+from .daily_credit import LIMIT as DAILY_LIMIT, RESERVE as DAILY_RESERVE
+from .daily_credit import can_request, reconcile_usage
 # H1 recovery + M5 for the configured pairs shares the existing request budget.
 # Keep this bounded and below the workflow's 12-minute refresh timeout.
 REFRESH_DEADLINE_SECONDS=360
@@ -118,13 +118,18 @@ def _refresh(ny=None):
     except (OSError,ValueError):cache={}
     result={"generated_at":now,"source":"Twelve Data","pairs":{},"quality":{},"ready_pairs":[]}
     budget=budget_for_day(cache,now)
+    reservation = json.loads(os.environ.get('FX_CREDIT_RESERVATION', 'null'))
+    if reservation is not None:
+        budget['credits'] = max(budget['credits'], reservation['baseline'])
+        budget['usage_checked'] = reservation['prior_usage_checked']
+        reservation['request_limit'] = budget['requests'] + reservation['credits'] - reservation['baseline']
     session=requests.Session()
     minute_quota=MinuteQuota()
     session._fx_minute_quota=minute_quota
     requests_this_minute=0
     minute_window=time.monotonic()
     # One account-level diagnostic per UTC day; never log credentials or raw payload.
-    if not budget.get("usage_checked") and not budget.get("provider_daily_exhausted") and budget["credits"] < DAILY_LIMIT-DAILY_RESERVE and time.time()>=cache.get("_primary_retry_after_until",0):
+    if not budget.get("usage_checked") and can_request(budget, reservation, time.time()) and time.time()>=cache.get("_primary_retry_after_until",0):
         budget["usage_checked"]=True
         budget["requests"]+=1
         budget["credits"]+=1
@@ -137,6 +142,7 @@ def _refresh(ny=None):
             usage_response.raise_for_status()
             usage_payload=usage_response.json()
             if isinstance(usage_payload,dict):
+                reconcile_usage(budget, usage_payload)
                 print("TWELVE_DATA_USAGE_SCHEMA",json.dumps({"fields":sorted(usage_payload.keys()),"status":usage_payload.get("status")}),flush=True)
             else:
                 print("TWELVE_DATA_USAGE_SCHEMA",json.dumps({"type":type(usage_payload).__name__}),flush=True)
@@ -196,7 +202,7 @@ def _refresh(ny=None):
                 raw[tf]=cached.get(tf,[])
             else:
                 # Prefer provider remaining credits; use 6/65s only when evidence is absent.
-                if budget.get("provider_daily_exhausted") or budget["credits"]>=DAILY_LIMIT-DAILY_RESERVE:
+                if not can_request(budget, reservation, time.time()):
                     errors[tf]="daily request safety budget exhausted; using cached candles"
                     raw[tf]=cached.get(tf,[])
                     primary_unavailable_reason="daily API budget exhausted"
@@ -210,6 +216,8 @@ def _refresh(ny=None):
                     if not primary_unavailable_reason:
                         minute_window=time.monotonic()
                         requests_this_minute=0
+                if not primary_unavailable_reason and not can_request(budget, reservation, time.time()):
+                    primary_unavailable_reason = "daily credit reservation unavailable"
                 if not primary_unavailable_reason:
                     acquisition[tf]["attempted"]=True
                     budget["requests"]+=1  # Count attempts, including provider errors.
@@ -398,7 +406,7 @@ def _refresh(ny=None):
             missing = missing_recent_m5(verified_rows, catchup_now)
         if not needs_m5_catchup(first_request, catchup_now, provenance, missing_recent=missing):
             continue
-        if (budget.get("provider_daily_exhausted") or budget["credits"]>=DAILY_LIMIT-DAILY_RESERVE
+        if (not can_request(budget, reservation, time.time())
                 or time.monotonic()<provider_blocked_until
                 or not retry_window_open(time.monotonic(), retry_deadline, 0)):
             print("M5_CATCHUP",json.dumps({"pair":name,"status":"skipped","reason":"budget_cooldown_or_deadline"}),flush=True)
@@ -411,7 +419,8 @@ def _refresh(ny=None):
             if delay:time.sleep(delay)
             minute_window=time.monotonic()
             requests_this_minute=0
-        if (not retry_window_open(time.monotonic(), retry_deadline, 0)
+        if (not can_request(budget, reservation, time.time())
+                or not retry_window_open(time.monotonic(), retry_deadline, 0)
                 or time.strftime("%Y-%m-%d", time.gmtime()) != budget["utc_day"]):
             continue
         budget["requests"]+=1

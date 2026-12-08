@@ -191,6 +191,7 @@ class CollectionTests(unittest.TestCase):
             env={'GITHUB_RUN_ID':'123','GITHUB_SHA':'a'*40,
                  'GITHUB_REPOSITORY':runtime.CODE_REPOSITORY,'GITHUB_REF':'refs/heads/main'}
             def refresh(command,*,env,**kwargs):
+                self.assertEqual(json.loads(env['FX_CREDIT_RESERVATION']), {'run_id':123})
                 self.assertEqual(env['FX_OFFICIAL_ECONOMIC_REFRESH_FAILED'],'true')
                 self.assertEqual(env['FX_ECONOMIC_CALENDAR_SAVED_ENABLED'],'true')
                 return 0
@@ -199,8 +200,10 @@ class CollectionTests(unittest.TestCase):
                  patch.object(runtime,'private_root',return_value=root), patch.object(runtime,'verify_ready'), \
                  patch('fx_system.economic_calendar_collection.collection_enabled',return_value=True), \
                  patch('fx_system.official_economic_collection.prepare',side_effect=OSError('SYNTHETIC_PRIVATE_ERROR')), \
+                 patch.object(runtime,'reserve_collection_credit',return_value={'run_id':123}) as reserve, \
                  patch.object(runtime,'run_private',side_effect=refresh), contextlib.redirect_stdout(output):
                 self.assertEqual(runtime.main(),0)
+            reserve.assert_called_once_with(root, '123')
             self.assertEqual(output.getvalue(),'FX_STAGE refresh success\n')
 
     def test_public_root_symlinks_and_invalid_run_cannot_fetch(self):

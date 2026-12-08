@@ -52,7 +52,7 @@ def git(root, *args, timeout=None):
     return result.stdout.decode().strip()
 
 
-def push_snapshot(root, *, deadline=None):
+def push_snapshot(root, *, deadline=None, recovery=None):
     expected = git(root, 'rev-parse', 'HEAD')
     timeout = None
     if deadline is not None:
@@ -67,6 +67,9 @@ def push_snapshot(root, *, deadline=None):
         else:
             git(root, *args, timeout=timeout)
     except PrivateGitError as failure:
+        if failure.operation == 'push' and failure.reason == 'git_rejected' and recovery:
+            recover_snapshot(root, expected, deadline, recovery)
+            return
         if failure.operation != 'push' or failure.reason != 'git_timeout':
             raise
         # A server may accept the commit before the client times out. Verify
@@ -74,6 +77,84 @@ def push_snapshot(root, *, deadline=None):
         remote = git(root, 'ls-remote', '--refs', 'origin', 'refs/heads/main')
         if remote != expected + '\trefs/heads/main':
             raise failure
+
+
+def recover_snapshot(root, snapshot, deadline, context):
+    base, target, manifest = context
+    deadline = deadline if deadline is not None else target
+    remote = None
+    outcome = 'blocked'
+    try:
+        if deadline is None or deadline <= time.time():
+            raise PrivateGitError('push', 'recovery_deadline')
+        git(root, 'fetch', '--no-tags', 'origin', 'refs/heads/main',
+            timeout=min(30, deadline-time.time()))
+        remote = git(root, 'rev-parse', 'FETCH_HEAD')
+        if remote == base:
+            raise PrivateGitError('push', 'no_remote_advance')
+        git(root, 'merge-base', '--is-ancestor', base, remote)
+        chain = git(root, 'rev-list', '--parents', f'{base}..{remote}').splitlines()
+        if not chain or len(chain) > 16:
+            raise PrivateGitError('push', 'unexpected_lineage')
+        for line in chain:
+            parts = line.split()
+            if len(parts) != 2:
+                raise PrivateGitError('push', 'unexpected_lineage')
+            commit, parent = parts
+            paths = git(root, 'diff', '--name-only', '--no-renames', parent, commit).splitlines()
+            if not paths or any(not path.startswith('research/') and path != 'work-latest.json'
+                                for path in paths):
+                raise PrivateGitError('push', 'production_or_unknown_change')
+        if deadline <= time.time():
+            raise PrivateGitError('push', 'recovery_deadline')
+        # Reparent the exact validated production delta without importing the
+        # original checkout's research tree or touching its working files.
+        for path, blob in manifest.items():
+            if git(root, 'rev-parse', f'{snapshot}:{path}') != blob:
+                raise PrivateGitError('push', 'snapshot_identity_mismatch')
+        git(root, 'reset', '--keep', remote)
+        git(root, '-c', 'user.name=github-actions[bot]', '-c',
+            'user.email=41898286+github-actions[bot]@users.noreply.github.com',
+            'cherry-pick', snapshot)
+        restored = git(root, 'rev-parse', 'HEAD')
+        for path, blob in manifest.items():
+            if git(root, 'rev-parse', f'{restored}:{path}') != blob:
+                raise PrivateGitError('push', 'snapshot_identity_mismatch')
+        if (git(root, 'diff', '--raw', '--no-abbrev', base, snapshot)
+                != git(root, 'diff', '--raw', '--no-abbrev', remote, restored)):
+            raise PrivateGitError('push', 'snapshot_delta_mismatch')
+        outcome = 'retry_failed'
+        push_snapshot(root, deadline=deadline)
+        outcome = 'recovered'
+    except PrivateGitError as failure:
+        outcome = failure.reason if outcome == 'blocked' else outcome
+        raise PrivateGitError('push', 'git_rejected') from None
+    finally:
+        print('FX_SNAPSHOT_RECOVERY ' + json.dumps({
+            'base':base, 'remote':remote, 'target':target,
+            'failure':'git_rejected', 'result':outcome}, sort_keys=True), flush=True)
+
+
+def reserve_collection_credit(root, run_id):
+    from uuid import uuid4
+    from .daily_credit import PATH, reserve
+    path = root / PATH
+    if path.is_symlink() or not path.resolve().is_relative_to(root):
+        raise ValueError('unsafe credit ledger path')
+    previous = json.loads(path.read_bytes()) if path.exists() else None
+    cache = json.loads((root/'data/cache.json').read_bytes()).get('_api_budget')
+    ledger = reserve(previous, cache, int(run_id), time.time())
+    # Two checkouts of the same run must not create identical Git commits.
+    ledger['reservation_id'] = uuid4().hex
+    path.write_text(json.dumps(ledger, sort_keys=True)+'\n')
+    if git(root, 'diff', '--cached', '--name-only'):
+        raise ValueError('unexpected staged files before credit reservation')
+    git(root, 'add', '--', PATH)
+    git(root, '-c', 'user.name=github-actions[bot]', '-c',
+        'user.email=41898286+github-actions[bot]@users.noreply.github.com',
+        'commit', '-m', 'Reserve collection API credits')
+    push_snapshot(root)
+    return ledger
 
 
 def verify_ready(root):
@@ -231,7 +312,7 @@ def save_snapshot(root, run_id, source_commit):
                                 previous_bundle,previous_source,previous_blob,
                                 current_snapshot_bytes=snapshot_bytes)
     if continuity['status']=='saved':
-        continuity['previous_data_commit']=git(root,'rev-parse','HEAD')
+        continuity['previous_data_commit']=git(root,'log','-1','--format=%H','--','data/source.json')
     (root/'data/scenario-continuity.json').write_text(json.dumps(continuity,ensure_ascii=False,sort_keys=True)+'\n')
     (root/'data/scenario-continuity.json').chmod(0o600)
     from .task_report import build_delivery_report, build_task_report
@@ -344,6 +425,21 @@ def save_snapshot(root, run_id, source_commit):
     if history_path.exists():
         staged_paths.append('data/time-history.json')
     staged_paths.extend(evidence_paths)
+    from .daily_credit import PATH as CREDIT_PATH
+    ledger_path = root / CREDIT_PATH
+    if ledger_path.exists():
+        if ledger_path.is_symlink() or not ledger_path.resolve().is_relative_to(root):
+            raise ValueError('unsafe credit ledger path')
+        ledger = json.loads(ledger_path.read_bytes())
+        budget = snapshot['api_budget']
+        if ledger['run_id'] != int(run_id) or ledger['utc_day'] != budget['utc_day']:
+            raise ValueError('snapshot credit reservation mismatch')
+        if type(budget['credits']) is not int or budget['credits'] < ledger['baseline']:
+            raise ValueError('snapshot credit counter regressed')
+        ledger['credits'] = budget['credits']
+        ledger_path.write_text(json.dumps(ledger, sort_keys=True)+'\n')
+        staged_paths.append(CREDIT_PATH)
+    base = git(root, 'rev-parse', 'HEAD')
     git(root, 'add', '--', *staged_paths)
     staged = git(root, 'diff', '--cached', '--name-only').splitlines()
     if not set(staged) <= set(staged_paths):
@@ -351,10 +447,11 @@ def save_snapshot(root, run_id, source_commit):
     git(root, '-c', 'user.name=github-actions[bot]', '-c',
         'user.email=41898286+github-actions[bot]@users.noreply.github.com',
         'commit', '-m', 'Save scheduled FX observations')
-    if delivery.get('isolated_pairs'):
-        push_snapshot(root, deadline=delivery['target_scheduled_for'])
-    else:
-        push_snapshot(root)
+    target = delivery['target_scheduled_for']
+    head = git(root, 'rev-parse', 'HEAD')
+    manifest = {path: git(root, 'rev-parse', f'{head}:{path}') for path in staged}
+    push_snapshot(root, deadline=target if delivery.get('isolated_pairs') else None,
+                  recovery=(base, target, manifest))
     # Reuse the acknowledged snapshot push; long-term storage must not add a
     # second remote read just to establish which input was already saved.
     receipt = root/'.private-run'/run_id/'snapshot.receipt.json'
@@ -416,6 +513,7 @@ def main():
                 marker.chmod(0o600)
         if args.stage == 'refresh' and not enabled():
             from .report_slot import build_slot
+            env['FX_CREDIT_RESERVATION'] = json.dumps(reserve_collection_credit(root, run_id))
             env = prepare_optional_calendar(root, run_id, env)
             env.pop('FX_COLLECTION_TARGET', None)
             marker = logs/'collection-start.json'
