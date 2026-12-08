@@ -304,6 +304,12 @@ class StrategyReportExportTests(unittest.TestCase):
             remote_bundle = subprocess.run(['git', '--git-dir', str(remote), 'show', 'main:data/strategy-report.json'],
                                            check=True, capture_output=True, text=True).stdout
             self.assertEqual(json.loads(remote_bundle), bundle)
+            notification = json.loads(git('show', 'HEAD:data/delivery-bundle.json'))
+            original_delivery = json.loads(git('show', 'HEAD:data/delivery-report.json'))
+            self.assertEqual(notification['source'], source)
+            self.assertEqual(notification['snapshot_git_blob_sha'], sha)
+            self.assertEqual(notification['report_text'], original_delivery['report_text'])
+            self.assertIn('data/delivery-evidence.json', git('ls-tree', '-r', '--name-only', 'HEAD'))
             self.assertEqual((root/'data/strategy-report.json').stat().st_mode & 0o777, 0o600)
             (root/'data/latest.json').write_text(json.dumps({'generated_at': 3, 'evaluated_at': CLOCK}))
             save_snapshot(root, '124', 'a'*40)

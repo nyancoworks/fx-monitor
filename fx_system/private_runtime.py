@@ -190,6 +190,7 @@ def save_snapshot(root, run_id, source_commit):
     from .strength_export import build_strength_export
     from .strategy_report_export import build_strategy_report_export
     from .run_diagnostics import build_diagnostics
+    from .delivery_bundle import PATH as BUNDLE_PATH, build_bundle, encode_bundle
     snapshot_bytes = (root/'data/latest.json').read_bytes()
     snapshot = json.loads(snapshot_bytes)
     old = json.loads(git(root, 'show', 'HEAD:data/latest.json'))
@@ -199,7 +200,7 @@ def save_snapshot(root, run_id, source_commit):
               'run_id': int(run_id), 'evaluated_at': snapshot['evaluated_at']}
     for name in ('data/source.json', 'data/currency-strength.json', 'data/run-diagnostics.json',
                  'data/strategy-report.json', 'data/scenario-continuity.json', 'data/report-slot.json',
-                 'data/task-report.json', 'data/delivery-report.json'):
+                 'data/task-report.json', 'data/delivery-report.json', BUNDLE_PATH):
         path = root/name
         if path.is_symlink() or not path.resolve().is_relative_to(root):
             raise ValueError('private derived file path invalid')
@@ -311,6 +312,9 @@ def save_snapshot(root, run_id, source_commit):
     delivery_path = root/'data/delivery-report.json'
     delivery_path.write_text(json.dumps(delivery, ensure_ascii=False, sort_keys=True) + '\n')
     delivery_path.chmod(0o600)
+    bundle_path = root/BUNDLE_PATH
+    bundle_path.write_text(encode_bundle(build_bundle(delivery, summary)), encoding='utf-8')
+    bundle_path.chmod(0o600)
     (root/'data/source.json').write_text(json.dumps(source, sort_keys=True) + '\n')
     (root/'data/currency-strength.json').write_text(json.dumps(compact, ensure_ascii=False, sort_keys=True,
                                                            allow_nan=False) + '\n')
@@ -336,7 +340,7 @@ def save_snapshot(root, run_id, source_commit):
                     'data/currency-strength.json', 'data/run-diagnostics.json',
                     'data/strategy-report.json', 'data/scenario-continuity.json',
                     'data/report-slot.json', 'data/task-report.json', 'data/delivery-report.json',
-                    'data/delivery-evidence.json']
+                    'data/delivery-evidence.json', BUNDLE_PATH]
     if history_path.exists():
         staged_paths.append('data/time-history.json')
     staged_paths.extend(evidence_paths)
