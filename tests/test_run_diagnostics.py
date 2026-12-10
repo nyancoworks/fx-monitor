@@ -73,6 +73,23 @@ class RunDiagnosticsTests(unittest.TestCase):
         self.assertFalse(report['validation']['passed'])
         self.assertEqual(report['validation']['failure_count'], 200)
 
+    def test_all_failures_classified_and_compact_streams_survive_truncation(self):
+        data = snapshot()
+        data['pairs']['EURUSD']['acquisition']['m5'].update(
+            http_status=500, yahoo={'status':'rejected','http_status':503,
+                                   'reason':'Timeout','body':'PRIVATE-BODY'},
+            catchup={'status':'skipped','reason':'rate_window_deadline'})
+        failures = ['EURUSD: NOT_READY']*100 + ['EURUSD: h1: verified history insufficient (0/35)']*128
+        report = json.loads(build_diagnostics(json.dumps(data).encode(), SOURCE,
+            returncode=1, validation_log='SNAPSHOT_VALIDATION '+
+            json.dumps({'passed':False,'failures':failures})))
+        self.assertEqual(report['validation']['failure_counts_by_code'],
+                         {'not_ready':100,'history_insufficient':128})
+        self.assertEqual(report['http_counts'], {'twelve_data:500':1,'yahoo:503':1})
+        stream = report['acquisition_summary']['EURUSD']['streams']['m5']
+        self.assertEqual(stream['twelve_data_catchup']['status'], 'skipped')
+        self.assertNotIn('PRIVATE-BODY', str(stream))
+
     def test_diagnostic_and_validation_log_symlinks_cannot_escape_private_checkout(self):
         from test_strength_export import sample
         for target_kind in ('diagnostic', 'validation_log'):

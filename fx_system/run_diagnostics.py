@@ -2,9 +2,37 @@
 from collections import Counter
 import hashlib
 import json
+import re
 
 LIMIT = 64 * 1024
 PREFIX = 'SNAPSHOT_VALIDATION '
+
+
+def failure_code(reason):
+    normalized = reason.lower()
+    for pattern, code in (
+        (r'not_ready', 'not_ready'),
+        (r'history insufficient', 'history_insufficient'),
+        (r'stale', 'stale_or_missing'),
+        (r'(?:latest .*missing|missing latest)', 'latest_closed_missing'),
+        (r'window has .*gaps', 'recent_gaps'),
+        (r'ny incoming source batch rejected', 'ny_input_rejected'),
+        (r'(?:archive|ny17|ny d1)', 'ny_archive_or_input'),
+        (r'(?:strategy|scenario)', 'strategy_validation'),
+    ):
+        if re.search(pattern, normalized):
+            return code
+    return 'other'
+
+
+def acquisition_event(row):
+    safe = {key: row[key] for key in ('http_status', 'rows')
+            if type(row.get(key)) is int}
+    for key in ('status', 'reason'):
+        value = row.get(key)
+        if isinstance(value, str) and re.fullmatch(r'[A-Za-z_]{1,48}', value):
+            safe[key] = value
+    return safe
 
 
 def build_diagnostics(snapshot_bytes, source, *, validation_log='', returncode=None, env=None):
@@ -53,9 +81,17 @@ def build_diagnostics(snapshot_bytes, source, *, validation_log='', returncode=N
             validation['report_status'] = 'invalid'
     elif len(reports) > 1:
         validation['report_status'] = 'ambiguous'
+    if validation['report_status'] == 'available':
+        validation['failure_counts_by_code'] = dict(Counter(map(failure_code, failures)))
+        examples = {}
+        for reason in failures:
+            examples.setdefault(failure_code(reason), bounded(reason)[:180])
+        validation['failure_examples_by_code'] = examples
     pairs = {}
+    acquisition_summary = {}
+    http_counts = Counter()
     allowed = ('attempted', 'status', 'reason', 'request_as_of', 'returned_closed_bars',
-               'returned_latest_closed', 'catchup_request_as_of', 'catchup_returned_latest_closed')
+               'returned_latest_closed', 'catchup_request_as_of', 'catchup_returned_latest_closed', 'http_status', 'stage')
     from .monitor_pairs import PAIR_KEYS
     for pair in PAIR_KEYS:
         data = snapshot.get('pairs', {}).get(pair, {})
@@ -81,6 +117,36 @@ def build_diagnostics(snapshot_bytes, source, *, validation_log='', returncode=N
                             for tf in ('m5', 'h1')},
             'sources': inventory,
             'closed_candle_freshness': quality.get('closed_candle_freshness', {})}
+        streams = {}
+        for tf in ('m5', 'h1'):
+            attempt = acquisition.get(tf, {})
+            event = acquisition_event(attempt)
+            event['stage'] = ('h1_recovery' if tf == 'h1' else 'regular')
+            if attempt.get('stage') == 'h1_bootstrap':
+                event['stage'] = 'h1_bootstrap'
+            for provider, key in (('yahoo', 'yahoo'), ('dukascopy', 'dukascopy'),
+                                  ('twelve_data_catchup', 'catchup')):
+                if key in attempt:
+                    event[provider] = acquisition_event(attempt[key])
+                    status = event[provider].get('http_status')
+                    if status is not None:
+                        http_counts[f'{provider}:{status}'] += 1
+            if attempt.get('attempted'):
+                status = event.get('http_status')
+                if status is None and event.get('status') in ('received', 'received_empty'):
+                    status = 200
+                http_counts[f'twelve_data:{status if status is not None else "unavailable"}'] += 1
+            streams[tf] = event
+        freshness = quality.get('closed_candle_freshness', {})
+        frames = snapshot.get('quality', {}).get(pair, {}).get('timeframes', {})
+        acquisition_summary[pair] = {
+            'streams': streams,
+            'ny_reason_codes': sorted({failure_code(reason) for reason in quality.get('reasons', [])
+                                       if isinstance(reason, str) and reason.startswith('ny17:')}),
+            'required_closed': {tf: [freshness.get(tf, {}).get('expected_last_closed'),
+                                     freshness.get(tf, {}).get('actual_last'),
+                                     frames.get(tf, {}).get('count'), required]
+                                for tf, required in (('m5', 24), ('m15', None), ('h1', 35), ('h4', 15), ('d1', 60))}}
         health = data.get('standard_technical_health')
         if isinstance(health, dict):
             pairs[pair]['standard_technicals'] = {
@@ -105,7 +171,15 @@ def build_diagnostics(snapshot_bytes, source, *, validation_log='', returncode=N
                 and type(v) in (str, int)}
     result = {'schema': 'private_run_diagnostics_v1', 'source': dict(source),
         'snapshot_git_blob_sha': hashlib.sha1(b'blob '+str(len(snapshot_bytes)).encode()+b'\0'+snapshot_bytes).hexdigest(),
-        'validation': validation, 'pairs': pairs, 'truncated': False}
+        'validation': validation, 'pairs': pairs, 'truncated': False,
+        'acquisition_summary': acquisition_summary, 'http_counts': dict(http_counts)}
+    clocks = snapshot.get('collection_diagnostics', {})
+    result['collection_timing'] = {key: value for key, value in clocks.items()
+                                   if key in ('rate_wait_seconds', 'deadline_remaining_seconds',
+                                              'credit_baseline', 'credit_reserved_total')
+                                   and type(value) in (int, float)}
+    if type(snapshot.get('refresh_elapsed_seconds')) in (int, float):
+        result['collection_timing']['refresh_elapsed_seconds'] = snapshot['refresh_elapsed_seconds']
     transport = snapshot.get('ny17_transport')
     if isinstance(transport, dict):
         capacity = {key: transport[key] for key in (

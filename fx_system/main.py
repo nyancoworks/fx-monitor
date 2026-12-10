@@ -150,6 +150,7 @@ def _refresh(ny=None):
             print("TWELVE_DATA_USAGE_CHECK_FAILED",type(exc).__name__,flush=True)
     refresh_started=time.monotonic()
     deadline=refresh_started+REFRESH_DEADLINE_SECONDS
+    rate_wait = 0.0
     provider_blocked_until=time.monotonic()+max(0,cache.get("_primary_retry_after_until",0)-time.time())
     dukascopy_blocked=False
     yahoo_blocked=False
@@ -171,7 +172,8 @@ def _refresh(ny=None):
         bootstrap=due(name,cached,os.getenv("FX_NEW_PAIR_H1_BOOTSTRAP")=="1")
         plan=bootstrap_plan(name,cached,request_plan(cached,provenance,now),bootstrap)
         m5_observations={}
-        acquisition={tf:{"priority":i+1,"attempted":False,"status":"cached"}
+        acquisition={tf:{"priority":i+1,"attempted":False,"status":"cached","stage":"h1_bootstrap" if tf=="h1" and bootstrap else
+                         "h1_recovery" if tf=="h1" else "regular"}
                      for i,(tf,_,_) in enumerate(plan)}
         for tf,provider,limit in plan:
             if tf=="h1" and not bootstrap and not h1_recovery_needed(cached,provenance,int(time.time())):
@@ -212,7 +214,9 @@ def _refresh(ny=None):
                         errors[tf]='rate-limit wait exceeds deadline; cached data only'
                         raw[tf]=cached.get(tf,[])
                         primary_unavailable_reason="provider wait exceeds deadline"
-                    if not primary_unavailable_reason and delay:time.sleep(delay)
+                    if not primary_unavailable_reason and delay:
+                        rate_wait += delay
+                        time.sleep(delay)
                     if not primary_unavailable_reason:
                         minute_window=time.monotonic()
                         requests_this_minute=0
@@ -288,6 +292,7 @@ def _refresh(ny=None):
                 last_complete=(now//interval-1)*interval
                 if (max((b["timestamp"] for b in raw.get(tf,[])),default=0)<last_complete or (tf=="m5" and missing_recent_m5(raw.get("m5",[]),now))):
                     try:
+                        acquisition[tf]["yahoo"]={"status":"attempted"}
                         yahoo_attempts+=1
                         rescue=fetch_yahoo(session,pair,tf,now)
                         existing={b["timestamp"]:b for b in raw.get(tf,[])}
@@ -300,16 +305,20 @@ def _refresh(ny=None):
                         provenance=record(provenance,tf,missing,'Yahoo')
                         raw[tf]=sorted(existing.values(),key=lambda b:b["timestamp"])[-RETAINED_BARS[tf]:]
                         cached[tf]=raw[tf]
+                        acquisition[tf]["yahoo"]={"status":"retained_unverified" if missing else "no_missing_rows","rows":len(missing),"http_status":200}
                         errors[tf+"_yahoo_filled"]=len(missing)
                         print("YAHOO_RESCUE",json.dumps({"pair":name,"timeframe":tf,"filled":len(missing),"attempt":yahoo_attempts}),flush=True)
                     except (requests.RequestException,ValueError,KeyError,TypeError,IndexError) as exc:
+                        acquisition[tf]["yahoo"]={"status":"rejected","reason":type(exc).__name__,
+                            "http_status":exc.response.status_code if isinstance(exc,requests.HTTPError) and exc.response is not None else None}
                         errors[tf+"_yahoo_error"]=str(exc)
-                        print("YAHOO_RESCUE_ERROR",json.dumps({"pair":name,"timeframe":tf,"error":str(exc),"attempt":yahoo_attempts}),flush=True)
+                        print("YAHOO_RESCUE_ERROR",json.dumps({"pair":name,"timeframe":tf,"error_type":type(exc).__name__,"attempt":yahoo_attempts}),flush=True)
                         if isinstance(exc,requests.HTTPError) and exc.response is not None and exc.response.status_code in (403,429):
                             yahoo_blocked=True
             # Repair a missing completed hour before H1 reconstruction.
             last_hour=(now//3600-1)*3600
             if tf=="m5" and not dukascopy_blocked and (max((b["timestamp"] for b in raw.get("m5",[])),default=0)<last_hour+3300 or missing_recent_m5(raw.get("m5",[]),now)) and time.monotonic()+15<deadline:
+                acquisition[tf]["dukascopy"]={"status":"attempted"}
                 try:
                     # Rescue the earliest missing completed M5 candle whose entire
                     # UTC hour is closed; the old code always retried last_hour.
@@ -318,6 +327,7 @@ def _refresh(ny=None):
                     rescue_hour=closed_hours[0] if closed_hours else last_hour
                     hour=dt.datetime.fromtimestamp(rescue_hour,dt.timezone.utc)
                     response=session.get(tick_url(name,hour),timeout=(3,8))
+                    acquisition[tf]["dukascopy"]["http_status"]=response.status_code
                     response.raise_for_status()
                     bars=ticks_to_m5(decode_ticks(response.content,name),hour)
                     if len(bars)==12 and [b["timestamp"] for b in bars]==[rescue_hour+i*300 for i in range(12)]:
@@ -326,6 +336,7 @@ def _refresh(ny=None):
                         existing.update({b["timestamp"]:{k:v for k,v in b.items() if k!="tick_count"} for b in missing})
                         provenance=record(provenance,'m5',missing,'Dukascopy bid')
                         raw["m5"]=sorted(existing.values(),key=lambda b:b["timestamp"])[-RETAINED_BARS['m5']:]
+                        acquisition[tf]["dukascopy"].update(status="retained" if missing else "no_missing_rows",rows=len(missing))
                         errors["m5_fallback_filled_bars"]=len(missing)
                         cached["m5"]=raw["m5"]
                         errors["m5_source"]="Dukascopy bid fallback for previous complete hour; provider boundary"
@@ -334,8 +345,10 @@ def _refresh(ny=None):
                             boundaries.append({"provider":"Dukascopy bid","timeframe":"m5","hour":rescue_hour})
                         cached["provider_boundaries"]=boundaries[-48:]
                     else:
+                        acquisition[tf]["dukascopy"].update(status="rejected",reason="incomplete_hour")
                         errors["m5_fallback"]="Dukascopy hour incomplete"
                 except (requests.RequestException,lzma.LZMAError,ValueError) as exc:
+                    acquisition[tf]["dukascopy"].update(status="rejected",reason=type(exc).__name__)
                     errors["m5_fallback"]=str(exc)
                     if isinstance(exc,requests.HTTPError) and exc.response is not None and exc.response.status_code in (403,429):
                         dukascopy_blocked=True
@@ -395,6 +408,7 @@ def _refresh(ny=None):
         retry_deadline = min(deadline, time.monotonic() + int(target) - time.time() - 45)
     for name,data in result["pairs"].items():
         attempt=data.get("acquisition",{}).get("m5",{})
+        catchup = attempt.setdefault("catchup", {"status":"not_needed"})
         first_request=attempt.get("request_as_of")
         catchup_now=int(time.time())
         expected=(catchup_now//300-1)*300
@@ -409,19 +423,24 @@ def _refresh(ny=None):
         if (not can_request(budget, reservation, time.time())
                 or time.monotonic()<provider_blocked_until
                 or not retry_window_open(time.monotonic(), retry_deadline, 0)):
+            catchup.update(status="skipped",reason="budget_cooldown_or_deadline")
             print("M5_CATCHUP",json.dumps({"pair":name,"status":"skipped","reason":"budget_cooldown_or_deadline"}),flush=True)
             continue
         delay = minute_quota.delay(time.monotonic())
         if delay > 0:
             if not retry_window_open(time.monotonic(), retry_deadline, delay):
+                catchup.update(status="skipped",reason="rate_window_deadline")
                 print("M5_CATCHUP",json.dumps({"pair":name,"status":"skipped","reason":"rate_window_deadline"}),flush=True)
                 continue
-            if delay:time.sleep(delay)
+            if delay:
+                rate_wait += delay
+                time.sleep(delay)
             minute_window=time.monotonic()
             requests_this_minute=0
         if (not can_request(budget, reservation, time.time())
                 or not retry_window_open(time.monotonic(), retry_deadline, 0)
                 or time.strftime("%Y-%m-%d", time.gmtime()) != budget["utc_day"]):
+            catchup.update(status="skipped",reason="budget_day_or_deadline")
             continue
         budget["requests"]+=1
         budget["credits"]+=1
@@ -449,11 +468,14 @@ def _refresh(ny=None):
             provenance=record(provenance,"m5",rows,"Twelve Data")
             data["decision_data"]["provenance"]=provenance
             cache[name]["bar_provenance"]=provenance
+            catchup.update(status="received",http_status=200,rows=len(rows))
             attempt["catchup_request_as_of"]=request_at
             attempt["catchup_returned_latest_closed"]=max((b["timestamp"] for b in rows),default=None)
             print("M5_CATCHUP",json.dumps({"pair":name,"status":"received","rows":len(rows),
                 "expected":expected,"returned_latest":attempt["catchup_returned_latest_closed"]}),flush=True)
         except (requests.RequestException,ValueError,RuntimeError) as exc:
+            catchup.update(status="failed",reason=type(exc).__name__,
+                           http_status=exc.response.status_code if isinstance(exc,requests.HTTPError) and exc.response is not None else None)
             print("M5_CATCHUP",json.dumps({"pair":name,"status":"failed","error_type":type(exc).__name__}),flush=True)
             if isinstance(exc,requests.HTTPError) and exc.response is not None:
                 try:actual_credits=max(1,int(exc.response.headers.get("api-credits-request","1")))
@@ -469,6 +491,10 @@ def _refresh(ny=None):
                 cache["_primary_retry_after_until"]=int(time.time())+retry_after
     # Re-evaluate every pair at a single fresh clock; missing bars stay NOT_READY.
     final_now=int(time.time())
+    result["collection_diagnostics"]={"rate_wait_seconds":round(rate_wait,3),
+        "deadline_remaining_seconds":round(deadline-time.monotonic(),3),
+        "credit_baseline":reservation["baseline"] if reservation else None,
+        "credit_reserved_total":reservation["credits"] if reservation else None}
     result["evaluated_at"]=final_now
     finalize_pairs(result, ny, final_now)
     result['refresh_elapsed_seconds']=round(time.monotonic()-refresh_started,2)
