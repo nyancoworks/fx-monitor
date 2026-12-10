@@ -13,7 +13,7 @@ from .strength import compute_strength
 from .yahoo_provider import fetch_yahoo
 from .provenance import record, reconcile_existing, assess_feed_consistency, key as provenance_key
 from .data_quality import evaluate_pair
-from .acquisition import request_plan, h1_recovery_needed, rebuild_verified_h1, retry_after_seconds
+from .acquisition import direct_h1_review_action, request_plan, h1_recovery_needed, rebuild_verified_h1, retry_after_seconds
 from .gap_recovery import reconcile, request_window
 from .catchup import needs_m5_catchup, retry_window_open
 from .minute_quota import MinuteQuota
@@ -159,6 +159,7 @@ def _refresh(ny=None):
     rotation=(now//3600)%len(PAIRS) if not selected else 0
     ordered_pairs=PAIRS[rotation:]+PAIRS[:rotation]
     print("RESCUE_PRIORITY",json.dumps({"rotation":rotation,"pairs":ordered_pairs}),flush=True)
+    ny_h1_blocks = ny.incoming_h1_blocks() if ny is not None else {}
     for pair in (p for p in ordered_pairs if not selected or p.replace("/","")==selected):
         name=pair.replace("/","")
         cached=cache.setdefault(name,{})
@@ -176,7 +177,9 @@ def _refresh(ny=None):
                          "h1_recovery" if tf=="h1" else "regular"}
                      for i,(tf,_,_) in enumerate(plan)}
         for tf,provider,limit in plan:
-            if tf=="h1" and not bootstrap and not h1_recovery_needed(cached,provenance,int(time.time())):
+            review_action = (direct_h1_review_action(ny_h1_blocks[name], int(time.time()), limit)
+                             if tf == "h1" and name in ny_h1_blocks else None)
+            if tf=="h1" and review_action != "recover" and not bootstrap and not h1_recovery_needed(cached,provenance,int(time.time())):
                 # Complete hourly candles are reconstructed from the already-fetched M5 data.
                 # A gap forces the provider fallback; never manufacture missing candles.
                 rebuilt,provenance=rebuild_verified_h1(cached.get("h1",[]),raw["m5"],provenance,int(time.time()))
@@ -190,6 +193,10 @@ def _refresh(ny=None):
                     raw[tf]=rebuilt
                     cached[tf]=raw[tf]
                     continue
+
+            if review_action == "defer":
+                errors[tf] = "NY H1 review timestamps outside existing recovery window"
+                continue
 
             # A throttled primary must not bypass independent rescue providers.
             primary_unavailable_reason=None

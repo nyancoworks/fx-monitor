@@ -28,6 +28,16 @@ class NYIntegration:
             # claimed arbitrary provider delay such as the old 300-second fixture.
             self.lag=0
 
+    def incoming_h1_blocks(self):
+        if os.getenv('FX_NY17_RESTORE_FAILED') == '1':
+            return {}
+        try:
+            return self.sidecar.incoming_h1_blocks()
+        except Exception:
+            # Leave ordinary acquisition intact; existing synchronization
+            # verifies the archive and blocks adoption if it is unavailable.
+            return {}
+
     def check_payload(self,payload,pair,now):
         """Filtered-out malformed CLOSED H1 must not silently preserve old history."""
         from .core import parse_row

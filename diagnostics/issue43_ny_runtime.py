@@ -124,7 +124,8 @@ class NYSidecar:
                     required=pending.get('required_timestamps',[]) if isinstance(pending,dict) else []
                     received={r['timestamp'] for r in item['rows']}
                     # Empty/unrelated responses cannot erase a rejected revision.
-                    if received and set(required).issubset(received):
+                    if (item.get('kind') == 'existing_h1_response'
+                            and received and set(required).issubset(received)):
                         value['blocked_pairs'].pop(pair,None)
                     if digest(value['archive'])!=before:
                         value['receipts'].append({'pair':pair,'source_sha256':item['source_sha256'],
@@ -133,10 +134,12 @@ class NYSidecar:
                     summaries.append({'pair':pair,'status':'accepted','rows_observed':len(item['rows'])})
                 except (ValueError,TypeError,KeyError,OverflowError):
                     # Entire pair batch rejected. Keep prior history but block its use.
+                    pending=value['blocked_pairs'].get(pair,{})
+                    previous_required=pending.get('required_timestamps',[]) if isinstance(pending,dict) else []
                     required=[r['timestamp'] for r in item.get('rows',[])
                               if isinstance(r,dict) and type(r.get('timestamp')) is int]
                     value['blocked_pairs'][pair]={'reason':'incoming_h1_rejected_requires_review',
-                                                 'required_timestamps':sorted(set(required))}
+                                                 'required_timestamps':sorted(set(previous_required).union(required))}
                     summaries.append({'pair':pair,'status':'blocked'})
             saved=False
             if value!=previous:

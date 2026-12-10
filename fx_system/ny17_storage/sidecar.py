@@ -62,6 +62,21 @@ class PartitionedSidecar:
         finally:
             store.db.close()
 
+    def incoming_h1_blocks(self):
+        """Read rejection metadata from the restored generation without expanding bars."""
+        store = self.store()
+        try:
+            _, key = store.roots()[0]
+            blocks = {}
+            for pair, entry in store.get(key)["pairs"].items():
+                index = store.get(entry)
+                blocked = store.get(index["outer"])["blocked_pairs"]
+                if pair in blocked:
+                    blocks[pair] = blocked[pair]
+            return blocks
+        finally:
+            store.db.close()
+
     def load_pair(self, pair):
         store = self.store()
         try:

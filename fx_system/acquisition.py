@@ -16,6 +16,22 @@ def request_plan(cached, provenance, now):
     m5=("m5","5min",288)
     return [h1,m5] if recovery else [m5,h1]
 
+def direct_h1_review_action(block, now, limit):
+    if not isinstance(block, dict) or block.get("reason") != "incoming_h1_rejected_requires_review":
+        return "defer"
+    required = block.get("required_timestamps")
+    # Reserve space for the still-open bar if the supplier includes it.
+    # A conservative contiguous window avoids assuming any market closures.
+    current_hour = now // 3600 * 3600
+    oldest = current_hour - (limit - 1) * 3600
+    if not isinstance(required, list) or not all(
+        type(stamp) is int and stamp % 3600 == 0 and oldest <= stamp < current_hour
+        for stamp in required
+    ):
+        return "defer"
+    return "recover"
+
+
 def rebuild_verified_h1(h1, m5, provenance, now):
     frames,_=evaluate_data({"m5":m5},provenance,now)
     merged={b["timestamp"]:b for b in h1}
