@@ -343,6 +343,39 @@ def _profit_outlook(record, ready, places):
     return '／'.join(parts)
 
 
+DELIVERY_PRESENTATION = '表示 v33'
+
+
+def _sb_position(frame, direction):
+    close = frame.get('close')
+    center = frame.get('center')
+    side = {'long': 'upper', 'short': 'lower'}.get(direction)
+    if side is None or close is None or center is None:
+        return '主軸終値の位置未確認'
+    sign = 1 if side == 'upper' else -1
+    bands = frame.get('bands', {})
+    for sigma in ('3', '2', '1'):
+        value = bands.get(sigma, {}).get(side)
+        if value is not None and sign * (close - value) >= 0:
+            return f'主軸終値は順行{sigma}σ到達'
+    if bands.get('1', {}).get(side) is None:
+        return '主軸終値の帯位置未確認'
+    return ('主軸終値は順行側1σの内側' if sign * (close - center) > 0
+            else '主軸終値はセンターまたは反対側')
+
+
+def _span_event_line(span):
+    event = span.get('signal_event')
+    if not isinstance(event, dict):
+        return None
+    label = {'forward': '順行', 'reverse': '逆行', 'undetermined': '未判定'}.get(event.get('pattern'))
+    age, limit = event.get('age_bars'), event.get('grace_bars')
+    if label is None or type(age) is not int or type(limit) is not int or age < 0 or limit <= 0:
+        return None
+    grace = f'猶予内（経過{age}本／{limit}本）' if event.get('within_grace') else '猶予外'
+    return f'{label}点灯｜{grace}'
+
+
 def _delivery_card(record, time_context, previous, events, *, compact=False):
     pair, strategy = record['pair'], record['strategy']
     plan = record['price_plan']
@@ -387,14 +420,19 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     ]
     reference = (f'{price("current")}（{plan["price_timeframe"].upper()} {_clock(plan["price_closed_at"])}確定）'
                  if plan.get('price_closed_at') else '未確認')
-    condition = record['entry_condition']
+    condition, separator, stop_reason = record['entry_condition'].partition('。')
+    if not separator or not stop_reason.endswith('を撤退目安とする') or plan['stop'] is None:
+        condition, stop_reason = record['entry_condition'], ''
     if compact:
         condition = condition[:160]
+    condition_label = '仕掛け根拠' if ready else '次に確認'
     check = '｜現値・気配・参照足以降の高安を確認。撤退水準到達済みなら見送り' if ready else ''
     lines.extend((
         f'- **参考価格** {reference}{check}',
-        f'- **仕掛け条件** {condition}',
+        f'- **{condition_label}** {condition}',
     ))
+    if stop_reason:
+        lines.append(f'- **初期損切りの根拠** {stop_reason}')
     if events:
         lines.append('- **'+('注意' if compact else '🟡 注意')+'** '+'／'.join(events))
     frames = record['murphy_inputs']
@@ -403,16 +441,17 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
         for tf in TIMEFRAMES[strategy])
     base_tf = record['reference_timeframe'].upper()
     base = frames[record['reference_timeframe']]
-    span, blue_side, sb_phase = _technical_context(base)
+    span, _, sb_phase = _technical_context(base)
     lines.extend((
+        f'- **相場環境** {base_tf} SB {sb_phase}｜{_sb_position(base, record["direction"])}',
+        f'- **現行の判定根拠** {record["grade_reason"][:100]}',
         f'- **時間足別** {timing}',
         f'- **通貨強弱** {_strength(record, explain=False, gauge=not compact)}',
-        f'- **根拠** {base_tf} SB {sb_phase}、価格は青色スパンの{blue_side}。{record["grade_reason"][:100]}',
     ))
+    if span_context := _span_event_line(span):
+        lines.append(f'- **{base_tf}スパン点灯** {span_context}')
     if not compact:
         lines.append(f'- **補助指標** {_supplement(base)}')
-        if event := span.get('signal_event'):
-            lines.append(f'- **時間分析** {base_tf}のスパン信号変化から確定足{event["age_bars"]}本')
         if strategy == 'swing' and time_context:
             label = '時間分析' if (time_context or {}).get('display_revision') == 2 else '日足の時間分析'
             lines.append(f'- **{label}** {swing_line(time_context)}')
@@ -492,10 +531,9 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
                  '仕掛け条件が消失していれば見送り。')
     lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷損切り幅（正のpips）で負担割合を確認。'
                  '幅が狭いほど同じ費用の影響が大きくなります。')
-    lines.append('**保有の見直し** 主軸と下位足で継続根拠を確認し、各カードの損切りを撤退目安とする。'
-                 '下位足の撤退到達と主軸の根拠消失は別に確認。順行バンドは勢いの観測点。主軸終値が順行1σの外で青色スパン・遅行も順行なら保有継続を観察。'
-                 '含み益があり終値が1σの内側なら、下位足の青色スパンで撤退水準を有利側へ更新できるか確認。'
-                 '終値がセンターと青色スパンの両方を逆抜けしたら最終撤退候補。これらの保護・撤退は隔離評価中。')
+    lines.append(f'**判定** 現行SB＋スパン（{DELIVERY_PRESENTATION}）。青色スパンは方向・仕掛け・一部の損切りに使用。')
+    lines.append('**監視の順序** 初期損切りは価格水準を確認。仕掛け失敗は下位足、主軸失効は主軸の確定足で確認。'
+                 '順行帯は利益伸長の観測点。利益保護と最終撤退の追加ルールは隔離評価中。')
     lines.append('時間足の矢印 ↑上向き・↓下向き・→優位方向なし・？未確認。')
     if not compact:
         lines.append('強弱ゲージの中央はゼロ、両端は各ペア内の最大絶対値。矢印は前の同期間との差。')
