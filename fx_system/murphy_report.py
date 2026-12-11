@@ -543,7 +543,11 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
                  '仕掛け条件が消失していれば見送り。')
     lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷損切り幅（正のpips）で負担割合を確認。'
                  '幅が狭いほど同じ費用の影響が大きくなります。')
-    lines.append(f'**判定** 現行SB＋スパン（{DELIVERY_PRESENTATION}）。青色スパンは方向・仕掛け・一部の損切りに使用。')
+    if any(row.get('candidate_policy') == 'primary_sb_v1' for row in outlook['strategy_assessments']):
+        lines.append(f'**判定** 主軸のトレンド方向はSBで判断（{DELIVERY_PRESENTATION}）。'
+                     '青色スパンは下位足の仕掛けや一部の損切りに使用。')
+    else:
+        lines.append(f'**判定** 現行SB＋スパン（{DELIVERY_PRESENTATION}）。青色スパンは方向・仕掛け・一部の損切りに使用。')
     lines.append('**監視の順序** 初期損切りは価格水準を確認。仕掛け失敗は下位足、主軸失効は主軸の確定足で確認。'
                  '順行帯は利益伸長の観測点。利益保護と最終撤退の追加ルールは隔離評価中。')
     lines.append('時間足の矢印 ↑上向き・↓下向き・→優位方向なし・？未確認。')

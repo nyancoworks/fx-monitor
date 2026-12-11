@@ -76,7 +76,7 @@ def assess(pair, strategy, clock, inputs, strength):
         context['m5'] = {key: value for key, value in inputs['m5'].items()
                          if key in ('closed_at', 'close', 'status', 'latest_closed_missing', 'required_gap')}
     return refresh({
-        'method_version': METHOD, 'pair': pair, 'strategy': strategy, 'evaluated_at': clock,
+        'method_version': METHOD, 'candidate_policy': 'primary_sb_v1', 'pair': pair, 'strategy': strategy, 'evaluated_at': clock,
         'murphy_inputs': context, 'currency_strength_context': deepcopy(strength) or {},
         'execution_authority': 'none', 'advisory_only': True,
     })
@@ -99,6 +99,16 @@ def refresh(record):
 
     base = frames[base_tf]
     direction = base.get('direction')
+    observation = base.get('sb_observation_v1') or {}
+    phase = base.get('sb_phase') or observation.get('phase')
+    independent = (record.get('candidate_policy') == 'primary_sb_v1'
+                   and record['method_version'] == METHOD and phase in TREND
+                   and (base['status'] == 'available' or
+                        (base['status'] == 'insufficient' and observation.get('eligibility') == 'available')))
+    if independent:
+        direction = base.get('sb_direction') or observation.get('direction')
+        if direction not in ('long', 'short'):
+            direction = None
     price_tf = next((tf for tf in ('m5', timing_tf, setup_tf, base_tf)
                      if frames[tf].get('close') is not None), None)
     price_frame = frames[price_tf] if price_tf else {}
@@ -165,6 +175,8 @@ def refresh(record):
                 break
             grade = 'A' if ready and supported and not opposed else 'B'
             reason = '主軸は調整局面' if correction else '主軸SBと青色スパンが同方向'
+            if independent and not correction:
+                reason = '主軸SBのトレンドを確認'
             if opposed:
                 reason += '。上位足逆行 ' + '・'.join(opposed)
         elif base.get('sb_phase') == 'transition':
