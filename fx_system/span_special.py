@@ -4,6 +4,40 @@ import math
 GRACE = {'w1':5, 'd1':5, 'h4':5, 'h1':5, 'm15':7, 'm5':8}
 
 
+def _span_status(span):
+    if not isinstance(span, dict):
+        return 'invalid'
+    if span.get('status') == 'unavailable':
+        return 'unavailable'
+    if span.get('status') != 'available':
+        return 'invalid'
+    for key in ('last', 'previous'):
+        point = span.get(key)
+        if not isinstance(point, dict) or point.get('blue_position') not in ('above', 'below', 'inside'):
+            return 'invalid'
+        blue = point.get('blue')
+        if type(blue) not in (int, float) or not math.isfinite(blue) or blue <= 0:
+            return 'invalid'
+    event = span.get('signal_event')
+    if event is not None and (not isinstance(event, dict)
+            or type(event.get('age_bars')) is not int or event['age_bars'] < 0
+            or type(event.get('grace_bars')) is not int or event['grace_bars'] <= 0
+            or event.get('pattern') not in ('forward', 'reverse', 'undetermined')
+            or type(event.get('within_grace')) is not bool):
+        return 'invalid'
+    return 'available'
+
+
+def checked_observation(calculate, bars, timeframe, **kwargs):
+    """Contain an unavailable or invalid span at the two live observation boundaries."""
+    try:
+        span = calculate(bars, timeframe, **kwargs)
+    except Exception:
+        return {}, 'error'
+    status = _span_status(span)
+    return (span if status == 'available' else {}), status
+
+
 def observe(rows, timeframe, *, transitions=False, extreme_turns=False):
     out = {'status':'unavailable', 'reason':'スパン計算に必要な確定足が不足',
            'parameters':[9,26,52], 'lag_intervals':26, 'cloud_shift':0}

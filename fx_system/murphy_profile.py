@@ -2,7 +2,7 @@
 from copy import deepcopy
 import math
 
-from .span_special import observe
+from .span_special import checked_observation, observe
 from .standard_technicals import bollinger_regime
 from .strategy_strength import interpret
 
@@ -24,12 +24,28 @@ def observation(frame, tf, clock, quality):
             or frame.get('evaluated_at') != clock or type(closed) is not int
             or not 0 < closed <= clock):
         return {'status': 'unverified'}
-    bars = frame['bars']
-    sb = frame['super_bollinger']
-    direction, phase = bollinger_regime(sb, [bar['close'] for bar in bars])
-    span = observe(bars, tf, transitions=True)
-    if phase == 'unverified' or span['status'] != 'available':
-        return {'status': 'insufficient', 'closed_at': closed, 'close': bars[-1]['close']}
+    bars = frame.get('bars')
+    sb = frame.get('super_bollinger')
+    if not isinstance(bars, list) or not bars:
+        return {'status': 'unverified'}
+    try:
+        closes = [bar['close'] for bar in bars]
+        if any(type(close) not in (int, float) or not math.isfinite(close)
+               or close <= 0 for close in closes):
+            return {'status': 'unverified'}
+    except (KeyError, TypeError):
+        return {'status': 'unverified'}
+    try:
+        direction, phase = bollinger_regime(sb, closes)
+    except (KeyError, ValueError, TypeError, IndexError, ArithmeticError, AttributeError):
+        direction, phase = None, 'unverified'
+
+    span, span_status = checked_observation(observe, bars, tf, transitions=True)
+    if phase == 'unverified' or span_status != 'available':
+        return {'status': 'insufficient', 'closed_at': closed, 'close': closes[-1],
+                'sb_observation_v1': {
+                    'eligibility': 'unverified' if phase == 'unverified' else 'available',
+                    'phase': phase, 'direction': direction, 'span_status': span_status}}
     pos = span['last']['blue_position']
     side = {'above': 'long', 'below': 'short'}.get(pos)
     return {

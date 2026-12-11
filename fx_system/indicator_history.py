@@ -3,7 +3,7 @@ from copy import deepcopy
 import math
 from .activate_time import MAX_BARS, observe_pair
 from .mt4_calendar import aggregate_h4
-from .span_special import observe
+from .span_special import checked_observation, observe
 
 # Enough for 201 complete H4/M15 candles, with aggregation alignment margin.
 # Request sizes and request planning remain unchanged.
@@ -80,14 +80,14 @@ def indicator_health(frames, quality=None):
         if value.get('calculation_version') == 4:
             bars = value.get('bars', [])
             verified = value.get('verified') is True
-            span = observe(bars, tf) if verified else {}
+            span, span_status = checked_observation(observe, bars, tf) if verified else ({}, 'unverified')
             macd = value.get('macd', {}).get('observations', [])[-2:]
             rci = value.get('rci', {})
             evidence = (quality or {}).get('timeframes', {}).get(tf, {})
             result[tf] = {'input_count': count, 'verified': verified,
                           'fresh': evidence.get('fresh') is True,
                           'sb_available': verified and value.get('super_bollinger', {}).get('status') == 'calculated',
-                          'span_available': span.get('status') == 'available',
+                          'span_available': span_status == 'available',
                           'span_lag_zone_available': span.get('last', {}).get('lag_zone') in ('above', 'inside', 'below'),
                           'macd_available': verified and len(macd) == 2 and all(
                               point.get('histogram') is not None for point in macd),

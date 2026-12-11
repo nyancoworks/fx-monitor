@@ -270,7 +270,7 @@ def repository_size_kib():
 def save_snapshot(root, run_id, source_commit):
     from .strength_export import build_strength_export
     from .strategy_report_export import build_strategy_report_export
-    from .run_diagnostics import build_diagnostics
+    from .run_diagnostics import LIMIT, build_diagnostics, independent_sb_counts
     from .delivery_bundle import PATH as BUNDLE_PATH, build_bundle, encode_bundle
     snapshot_bytes = (root/'data/latest.json').read_bytes()
     snapshot = json.loads(snapshot_bytes)
@@ -359,6 +359,12 @@ def save_snapshot(root, run_id, source_commit):
         pass
     diagnostic_view['git_repository_size_kib'] = repository_size_kib()
     diagnostic = json.dumps(diagnostic_view, sort_keys=True).encode()
+    if counts := independent_sb_counts(snapshot):
+        diagnostic_view['sb_observation_v1'] = counts
+        enriched = json.dumps(diagnostic_view, sort_keys=True).encode()
+        if len(enriched) <= LIMIT:
+            diagnostic = enriched
+
     (root/'data/run-diagnostics.json').write_bytes(diagnostic)
     (root/'data/run-diagnostics.json').chmod(0o600)
     if isolated:

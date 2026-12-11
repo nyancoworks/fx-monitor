@@ -525,6 +525,18 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
     title = _clock(target) if target else '対象枠未確認'
     lines = [f'# FX監視候補｜{title}（分析 {_clock(outlook["evaluated_at"])}）',
              f'全32戦略｜検討 {counts["review"]}・見送り {counts["skip"]}・評価保留 {counts["evaluation_pending"]}']
+    separate = []
+    for row in outlook['strategy_assessments']:
+        tf = row['reference_timeframe']
+        obs = row.get('murphy_inputs', {}).get(tf, {}).get('sb_observation_v1')
+        if isinstance(obs, dict) and obs.get('eligibility') == 'available':
+            direction = {'long': '上向き', 'short': '下向き'}.get(obs.get('direction'), '方向未確定')
+            _, _, phase = _technical_context({'sb_phase': obs.get('phase')})
+            separate.append(f'{row["pair"]} {tf.upper()} {phase}・{direction}')
+    if separate:
+        suffix = f'／ほか{len(separate)-4}件' if len(separate) > 4 else ''
+        lines.append('**SB観測のみ** スパン未確認。仕掛け条件は従来の判定欄を確認。'
+                     + '／'.join(separate[:4]) + suffix)
     if caution := _concentration(rows):
         lines.append(f'**通貨集中の注意** {caution}')
     lines.append('**報告を確認した時点の仕掛け可否は未確認。** 参考価格は保存確定足。'

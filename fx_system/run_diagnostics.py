@@ -8,6 +8,25 @@ LIMIT = 64 * 1024
 PREFIX = 'SNAPSHOT_VALIDATION '
 
 
+def independent_sb_counts(snapshot):
+    """Count each pair/timeframe once across overlapping strategy inputs."""
+    counts = Counter()
+    seen = set()
+    rows = (snapshot.get('scheduled_outlook') or {}).get('strategy_assessments', [])
+    for row in rows:
+        for tf, frame in row.get('murphy_inputs', {}).items():
+            obs = frame.get('sb_observation_v1')
+            key = (row.get('pair'), tf)
+            if not isinstance(obs, dict) or key in seen:
+                continue
+            span = obs.get('span_status')
+            eligibility = obs.get('eligibility')
+            if span in ('available', 'unavailable', 'error', 'invalid') and eligibility in ('available', 'unverified'):
+                seen.add(key)
+                counts[eligibility + '_span_' + span] += 1
+    return dict(counts)
+
+
 def failure_code(reason):
     normalized = reason.lower()
     for pattern, code in (
