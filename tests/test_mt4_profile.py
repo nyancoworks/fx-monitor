@@ -3,7 +3,7 @@ import math
 import unittest
 from datetime import datetime
 from fx_system.mt4_calendar import aggregate_h4, expected_h4, h4_start
-from fx_system.standard_technicals import macd, frame
+from fx_system.standard_technicals import frame
 
 
 def stamp(value):

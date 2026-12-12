@@ -3,7 +3,7 @@ import math
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
-from fx_system.standard_technicals import macd,frame,PROFILE,NY_CLOSE_PROFILE,METHOD,prepare,assess,refresh
+from fx_system.standard_technicals import macd, frame, NY_CLOSE_PROFILE, METHOD, prepare, refresh
 from fx_system.scheduled_outlook import build_scheduled_outlook
 from fx_system.strategy_report_export import build_strategy_report_export,restore_strategy_report_export
 from fx_system.validate_strategy_snapshot import validate_strategy_snapshot

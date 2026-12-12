@@ -1,4 +1,5 @@
 """Private, append-only research evidence written with the existing snapshot."""
+from .price_units import pip_size
 import hashlib
 import json
 from statistics import median
@@ -145,7 +146,7 @@ def stop_advance(slots, events, row, data, clock, signals, previous_clock, blob)
     frames = row.get('murphy_inputs', {})
     main = frames.get(main_tf, {})
     timing = [frames.get(tf, {}) for tf in (lower, timing_tf)]
-    pip = .01 if row['pair'].endswith('JPY') else .0001
+    pip = pip_size(row['pair'])
     for identity, variants in list(active.items()):
         for rule, state in list(variants.items()):
             def emit(kind, **details):
@@ -199,7 +200,7 @@ def shadow_advance(slots, events, row, frames, data, clock, confirmations, previ
     tf = MAIN[row['strategy']]
     main = row.get('murphy_inputs', {}).get(tf, {})
     frame = frames.get(tf, {})
-    pip = .01 if row['pair'].endswith('JPY') else .0001
+    pip = pip_size(row['pair'])
     contexts = {}
     for signal_id, variants in list(active.items()):
         for rule, state in list(variants.items()):
@@ -255,7 +256,7 @@ def advance(slots, events, row, data, clock, *, previous_clock=0, price_referenc
     if s.get('status') == 'open':
         track(s, emit, data, main, timing, clock,
               previous_clock=previous_clock, price_reference=price_reference,
-              pip=.01 if row['pair'].endswith('JPY') else .0001)
+              pip=pip_size(row['pair']))
         if s['status'] == 'open':
             return
     if row['assessment'] == 'evaluation_pending':

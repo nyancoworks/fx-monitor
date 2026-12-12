@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
+from .storage_paths import saved_input_path
 import stat
 from urllib.parse import urlsplit
 
@@ -93,15 +94,10 @@ def normalize_policy_reference(value, *, evaluated_at):
 def load_saved_policy(root, *, evaluated_at):
     """Absent input preserves old output; malformed input never blocks FX."""
     try:
-        root = Path(root)
-        if (not root.is_absolute() or root.is_symlink()
-                or root.resolve().is_relative_to(CODE_ROOT) or CODE_ROOT.is_relative_to(root.resolve())):
+        target, rejected = saved_input_path(root, RELATIVE_PATH, CODE_ROOT)
+        if rejected:
             return _unavailable('private_location_required')
-        root = root.resolve()
-        target = root / RELATIVE_PATH
-        if any(p.is_symlink() for p in (target, *target.parents) if p.is_relative_to(root)):
-            return _unavailable('invalid_policy_input')
-        if not target.resolve().is_relative_to(root):
+        if target is None:
             return _unavailable('invalid_policy_input')
         try:
             descriptor = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)

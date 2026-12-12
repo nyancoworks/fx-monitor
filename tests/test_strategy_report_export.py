@@ -22,12 +22,17 @@ SOURCE = {'source_repository': 'nyancoworks/fx-monitor', 'source_commit': 'a'*40
           'run_id': 123, 'evaluated_at': CLOCK}
 
 
-def snapshot():
+def _sample_inputs():
     data, _ = sample()
     quality = {'timeframes': {'h1': {'ok': True, 'count': 20},
                              'm5': {'ok': True, 'count': 5, 'age_minutes': 0}}}
     data['decision_quality'] = {**deepcopy(quality), 'evaluated_at': CLOCK}
     data['technical'] = {'h1': {'status':'ok','structure':'HH_HL','confirmed_swing_highs':[{'price':110,'timestamp':CLOCK-5*3600}],'confirmed_swing_lows':[{'price':90,'timestamp':CLOCK-6*3600}]}}
+    return data, quality
+
+
+def snapshot():
+    data, quality = _sample_inputs()
     calendar = {'observed_at_utc': CLOCK, 'complete': True,
         'attribution_url': 'https://example.invalid/synthetic', 'events': [
             {'currency': 'USD', 'scheduled_at_utc': CLOCK+3600, 'observed_at_utc': CLOCK,
@@ -37,6 +42,20 @@ def snapshot():
                                      assessment_method='legacy')
     return {'generated_at': 2, 'evaluated_at': CLOCK, 'scheduled_outlook': outlook,
             'pairs': {'synthetic': {'raw_unrelated_price_input': 'not part of report view'}}}
+
+
+def _legacy_review(direction):
+    # Old records need not carry optional contexts.
+    saved = snapshot()
+    record = next(r for r in saved['scheduled_outlook']['strategy_assessments']
+                  if r['assessment'] == 'review')
+    for key in ('scenario_conditions', 'range_context', 'scenario_type',
+                'currency_strength_context', 'practical_review','decision_brief'):
+        record.pop(key, None)
+    record['direction'] = direction
+    row = next(r for r in saved['scheduled_outlook']['rows'] if r['pair'] == record['pair'])
+    row['strategy_assessments'][record['strategy']] = deepcopy(record)
+    return saved
 
 
 class StrategyReportExportTests(unittest.TestCase):
@@ -125,17 +144,7 @@ class StrategyReportExportTests(unittest.TestCase):
     def test_legacy_review_without_valid_direction_is_not_rendered_as_sell(self):
         for direction in (None, '', 'sideways', False, ['long']):
             with self.subTest(direction=direction):
-                saved = snapshot()
-                record = next(r for r in saved['scheduled_outlook']['strategy_assessments']
-                              if r['assessment'] == 'review')
-                # Older supported records can omit these optional contexts;
-                # core direction validity must not depend on their validators.
-                for key in ('scenario_conditions', 'range_context', 'scenario_type',
-                            'currency_strength_context', 'practical_review','decision_brief'):
-                    record.pop(key, None)
-                record['direction'] = direction
-                row = next(r for r in saved['scheduled_outlook']['rows'] if r['pair'] == record['pair'])
-                row['strategy_assessments'][record['strategy']] = deepcopy(record)
+                saved = _legacy_review(direction)
                 before = deepcopy(saved)
                 self.assertIn('scheduled strategy review direction invalid', validate_strategy_snapshot(saved))
                 with self.assertRaises(ValueError):
@@ -147,15 +156,7 @@ class StrategyReportExportTests(unittest.TestCase):
 
     def test_legacy_buy_and_sell_reviews_remain_readable(self):
         for direction in ('long', 'short'):
-            saved = snapshot()
-            record = next(r for r in saved['scheduled_outlook']['strategy_assessments']
-                          if r['assessment'] == 'review')
-            for key in ('scenario_conditions', 'range_context', 'scenario_type',
-                        'currency_strength_context', 'practical_review','decision_brief'):
-                record.pop(key, None)
-            record['direction'] = direction
-            row = next(r for r in saved['scheduled_outlook']['rows'] if r['pair'] == record['pair'])
-            row['strategy_assessments'][record['strategy']] = deepcopy(record)
+            saved = _legacy_review(direction)
             self.assertEqual(validate_strategy_snapshot(saved), [])
             bundle = build_strategy_report_export(json.dumps(saved).encode(), SOURCE)
             self.assertEqual(bundle['status'], 'saved')
@@ -207,11 +208,7 @@ class StrategyReportExportTests(unittest.TestCase):
         from fx_system.monitor_pairs import PAIR_KEYS
         from fx_system.strategy_report import report_records, _label
         from collections import Counter
-        data, _ = sample()
-        quality = {'timeframes': {'h1': {'ok': True, 'count': 20},
-                                 'm5': {'ok': True, 'count': 5, 'age_minutes': 0}}}
-        data['decision_quality'] = {**deepcopy(quality), 'evaluated_at': CLOCK}
-        data['technical'] = {'h1': {'status':'ok','structure':'HH_HL','confirmed_swing_highs':[{'price':110,'timestamp':CLOCK-5*3600}],'confirmed_swing_lows':[{'price':90,'timestamp':CLOCK-6*3600}]}}
+        data, quality = _sample_inputs()
         outlook = build_scheduled_outlook({p: deepcopy(data) for p in PAIR_KEYS},
                                           {p: deepcopy(quality) for p in PAIR_KEYS}, evaluated_at=CLOCK, assessment_method='legacy')
         saved = {'evaluated_at': CLOCK, 'scheduled_outlook': outlook}; before = deepcopy(saved)
@@ -234,11 +231,7 @@ class StrategyReportExportTests(unittest.TestCase):
     def test_complete_comparison_keeps_late_evidence_for_shown_and_omitted_reviews(self):
         from fx_system.monitor_pairs import PAIR_KEYS
         from fx_system.strategy_report import report_records, _label
-        data, _ = sample()
-        quality = {'timeframes': {'h1': {'ok': True, 'count': 20},
-                                 'm5': {'ok': True, 'count': 5, 'age_minutes': 0}}}
-        data['decision_quality'] = {**deepcopy(quality), 'evaluated_at': CLOCK}
-        data['technical'] = {'h1': {'status':'ok','structure':'HH_HL','confirmed_swing_highs':[{'price':110,'timestamp':CLOCK-5*3600}],'confirmed_swing_lows':[{'price':90,'timestamp':CLOCK-6*3600}]}}
+        data, quality = _sample_inputs()
         outlook = build_scheduled_outlook({p: deepcopy(data) for p in PAIR_KEYS},
                                           {p: deepcopy(quality) for p in PAIR_KEYS}, evaluated_at=CLOCK, assessment_method='legacy')
         reviews = [r for r in outlook['strategy_assessments'] if r['assessment'] == 'review']

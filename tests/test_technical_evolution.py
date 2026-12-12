@@ -1,11 +1,10 @@
 """Temporal interpretations and production integration; synthetic data only."""
 from copy import deepcopy
 import json
-import math
 import unittest
 from unittest.mock import patch
 
-from fx_system.technical_evolution import METHOD, observe, describe
+from fx_system.technical_evolution import METHOD, observe
 from fx_system.technical_scenario import refresh
 from fx_system.strategy_scenario_assessment import assess_strategy
 from fx_system.strategy_report import report_records, render_strategy_report

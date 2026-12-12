@@ -126,14 +126,11 @@ def _refresh(ny=None):
     session=requests.Session()
     minute_quota=MinuteQuota()
     session._fx_minute_quota=minute_quota
-    requests_this_minute=0
-    minute_window=time.monotonic()
     # One account-level diagnostic per UTC day; never log credentials or raw payload.
     if not budget.get("usage_checked") and can_request(budget, reservation, time.time()) and time.time()>=cache.get("_primary_retry_after_until",0):
         budget["usage_checked"]=True
         budget["requests"]+=1
         budget["credits"]+=1
-        requests_this_minute+=1
         try:
             minute_quota.reserve(time.monotonic())
             usage_response=session.get("https://api.twelvedata.com/api_usage",
@@ -224,9 +221,6 @@ def _refresh(ny=None):
                     if not primary_unavailable_reason and delay:
                         rate_wait += delay
                         time.sleep(delay)
-                    if not primary_unavailable_reason:
-                        minute_window=time.monotonic()
-                        requests_this_minute=0
                 if not primary_unavailable_reason and not can_request(budget, reservation, time.time()):
                     primary_unavailable_reason = "daily credit reservation unavailable"
                 if not primary_unavailable_reason:
@@ -257,7 +251,6 @@ def _refresh(ny=None):
                         try: actual_credits=max(1,int(credit_header))
                         except (ValueError,TypeError): actual_credits=1
                         budget["credits"]+=actual_credits-1
-                        requests_this_minute+=1
                         merged={r["timestamp"]:r for r in cached.get(tf,[])}
                         if tf=="m5":
                             m5_observations=record_m5_observations(
@@ -268,7 +261,6 @@ def _refresh(ny=None):
                         raw[tf]=sorted(merged.values(),key=lambda r:r["timestamp"])[-RETAINED_BARS[tf]:]
                         cached[tf]=raw[tf]
                     except (requests.RequestException,ValueError,RuntimeError) as exc:
-                        requests_this_minute+=1
                         errors[tf]=type(exc).__name__
                         acquisition[tf]["status"]="failed"
                         if isinstance(exc,requests.HTTPError) and exc.response is not None:
@@ -442,8 +434,6 @@ def _refresh(ny=None):
             if delay:
                 rate_wait += delay
                 time.sleep(delay)
-            minute_window=time.monotonic()
-            requests_this_minute=0
         if (not can_request(budget, reservation, time.time())
                 or not retry_window_open(time.monotonic(), retry_deadline, 0)
                 or time.strftime("%Y-%m-%d", time.gmtime()) != budget["utc_day"]):
@@ -451,7 +441,6 @@ def _refresh(ny=None):
             continue
         budget["requests"]+=1
         budget["credits"]+=1
-        requests_this_minute+=1
         try:
             request_at=int(time.time())
             pair=next(p for p in PAIRS if p.replace("/","")==name)

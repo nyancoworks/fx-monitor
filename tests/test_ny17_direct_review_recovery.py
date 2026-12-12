@@ -100,6 +100,9 @@ class DirectReviewRecoveryTest(unittest.TestCase):
         self.direct([bar(NOW - 3600)])
         self.synchronize()
         self.assertEqual(self.ny.incoming_h1_blocks(), {"EURGBP": block(stamp)})
+        self._repair_required_stamp(stamp)
+
+    def _repair_required_stamp(self, stamp):
         self.direct([bar(stamp)])
         self.synchronize()
         self.assertEqual(self.ny.incoming_h1_blocks(), {})
@@ -110,9 +113,7 @@ class DirectReviewRecoveryTest(unittest.TestCase):
         self.direct([bar(stamp, close=1.15)])
         self.synchronize()
         self.assertEqual(self.ny.incoming_h1_blocks(), {"EURGBP": block(stamp)})
-        self.direct([bar(stamp)])
-        self.synchronize()
-        self.assertEqual(self.ny.incoming_h1_blocks(), {})
+        self._repair_required_stamp(stamp)
 
     def test_capture_and_transport_errors_preserve_required_stamp(self):
         stamp = NOW - 3600
@@ -128,9 +129,7 @@ class DirectReviewRecoveryTest(unittest.TestCase):
                     wrapped(None, "synthetic", "EURGBP", "1h", 240, NOW)
                 self.synchronize()
                 self.assertEqual(self.ny.incoming_h1_blocks(), {"EURGBP": block(stamp)})
-        self.direct([bar(stamp)])
-        self.synchronize()
-        self.assertEqual(self.ny.incoming_h1_blocks(), {})
+        self._repair_required_stamp(stamp)
 
     def test_refresh_reuses_h1_slot_and_respects_budget_and_deadline(self):
         import contextlib

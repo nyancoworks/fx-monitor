@@ -4,7 +4,7 @@ import json
 import unittest
 
 from fx_system.strategy_scenario_assessment import assess_strategy
-from fx_system.swing_horizon import build_swing_context, METHOD
+from fx_system.swing_horizon import build_swing_context
 from fx_system.strategy_report import render_strategy_report
 from fx_system.validate_strategy_snapshot import validate_strategy_snapshot
 from fx_system.strategy_report_export import build_strategy_report_export, restore_strategy_report_export

@@ -1,6 +1,6 @@
 """Parse public policy rates, official decisions and a partial release calendar."""
 import csv
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from html import unescape

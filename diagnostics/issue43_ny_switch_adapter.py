@@ -1,5 +1,4 @@
 """Read-only preproduction D1 switch rehearsal. Does not grant trading permission."""
-import datetime as dt
 from fx_system.data_quality import evaluate_pair
 from .issue43_ny_incremental import snapshot, UTC
 

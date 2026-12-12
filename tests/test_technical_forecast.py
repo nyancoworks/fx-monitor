@@ -4,7 +4,7 @@ import json
 import math
 import unittest
 from unittest.mock import patch
-from fx_system.technical_forecast import METHOD, forecast, prepare_track
+from fx_system.technical_forecast import METHOD, forecast
 from fx_system.strategy_scenario_assessment import assess_strategy
 from fx_system.technical_scenario import refresh
 from fx_system.scheduled_outlook import build_scheduled_outlook, _one

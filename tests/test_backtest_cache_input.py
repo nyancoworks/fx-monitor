@@ -2,7 +2,7 @@ import copy
 import hashlib
 import json
 import unittest
-from datetime import datetime,timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 from fx_system.backtest_cache_input import PAIRS,batches_from_cache,daily_batches_from_snapshot
 

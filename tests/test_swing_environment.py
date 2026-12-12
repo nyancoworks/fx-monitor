@@ -3,13 +3,12 @@ from copy import deepcopy
 import json
 import unittest
 
-from fx_system.swing_environment import build_environment, METHOD
 from fx_system.strategy_scenario_assessment import assess_strategy
 from fx_system.strategy_report import _ordered_reviews
 from fx_system.strategy_report_export import build_strategy_report_export, restore_strategy_report_export
 from fx_system.validate_strategy_snapshot import validate_strategy_snapshot
 from test_strategy_strength import mature_track, CLOCK
-from test_strategy_report_export import snapshot, SOURCE
+from test_strategy_report_export import SOURCE
 
 
 def swing_track(direction='long'):
@@ -107,13 +106,10 @@ class SwingEnvironmentTests(unittest.TestCase):
         self.assertFalse(r['swing_environment']['exclude_from_monitoring'])
 
     def test_32_records_export_restore_and_tampered_environment_rejected(self):
-        s=snapshot();r=assess_strategy('EURUSD','swing',swing_track(),CLOCK)
+        from test_swing_horizon import with_record
+        r=assess_strategy('EURUSD','swing',swing_track(),CLOCK)
+        s=with_record(r)
         o=s['scheduled_outlook']
-        old=next(x for x in o['strategy_assessments'] if x['pair']=='EURUSD' and x['strategy']=='swing')
-        o['assessment_counts'][old['assessment']]-=1
-        o['assessment_counts'][r['assessment']]+=1
-        o['strategy_assessments'][o['strategy_assessments'].index(old)]=r
-        next(x for x in o['rows'] if x['pair']=='EURUSD')['strategy_assessments']['swing']=deepcopy(r)
         self.assertEqual(validate_strategy_snapshot(s),[])
         raw=json.dumps(s).encode();b=build_strategy_report_export(raw,SOURCE)
         restored=restore_strategy_report_export(b,SOURCE,b['snapshot_git_blob_sha'])

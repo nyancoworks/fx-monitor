@@ -16,7 +16,6 @@ from fx_system.private_runtime import prepare_optional_calendar
 from fx_system.saved_economic_calendar import RELATIVE_PATH, load_saved_calendar, build_outlook_with_saved_calendar
 from fx_system.scheduled_outlook import build_murphy_outlook
 from fx_system.validate_strategy_snapshot import validate_strategy_snapshot
-from diagnostics.monitoring_result_history import pack_generation, restore_generation
 
 
 class CollectionTests(unittest.TestCase):

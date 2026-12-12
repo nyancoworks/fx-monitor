@@ -1,4 +1,5 @@
 """Read-only Japanese report of canonical saved assessments; no market fetches."""
+from .price_units import pip_size
 from collections import Counter
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -35,7 +36,7 @@ def _obstacle_geometry(record):
     distance = direction * (obstacle - close)
     if distance <= 0:
         return None
-    pip = .01 if record['pair'].endswith('JPY') else .0001
+    pip = pip_size(record['pair'])
     return distance / pip, ratio
 
 

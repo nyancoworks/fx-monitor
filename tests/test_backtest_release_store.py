@@ -1,11 +1,9 @@
 """Synthetic offline storage fault tests. No market calls or real credentials."""
 import copy
 from datetime import datetime, timezone
-import json
 import unittest
 from unittest.mock import patch
 
-from fx_system.backtest_partition import canonical
 from fx_system.backtest_release_store import (
     GitHubStorage, ReleaseWarehouse, REPOSITORY, TAG, digest, envelope,
     open_envelope, decode_bundle)

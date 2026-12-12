@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import unittest
 
-from fx_system.swing_wave import build_wave, wave_inputs, METHOD
+from fx_system.swing_wave import build_wave, wave_inputs
 from fx_system.strategy_scenario_assessment import assess_strategy
 from fx_system.scenario_conditions import condition_inputs
 from fx_system.practical_review import review

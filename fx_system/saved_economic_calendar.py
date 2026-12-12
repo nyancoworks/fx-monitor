@@ -3,6 +3,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from .storage_paths import saved_input_path
 from .financecalendar_adapter import normalize_calendar
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
@@ -18,15 +19,10 @@ def _unavailable(reason):
 def load_saved_calendar(root, *, evaluated_at):
     """Read one explicit private input; failures affect calendar context only."""
     try:
-        root = Path(root)
-        if (not root.is_absolute() or root.is_symlink()
-                or root.resolve().is_relative_to(CODE_ROOT) or CODE_ROOT.is_relative_to(root.resolve())):
+        target, rejected = saved_input_path(root, RELATIVE_PATH, CODE_ROOT)
+        if rejected:
             return _unavailable('private_location_required')
-        root = root.resolve()
-        target = root / RELATIVE_PATH
-        if any(p.is_symlink() for p in (target, *target.parents) if p.is_relative_to(root)):
-            return _unavailable('invalid_private_input')
-        if not target.resolve().is_relative_to(root):
+        if target is None:
             return _unavailable('invalid_private_input')
         descriptor = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(descriptor, 'rb') as stream:

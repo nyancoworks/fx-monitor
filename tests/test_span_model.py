@@ -15,7 +15,6 @@ from fx_system.scenario_continuity import compare_views, _brief
 from test_technical_forecast import track, assess
 from test_strategy_strength import CLOCK
 from test_strategy_report_export import SOURCE
-from test_swing_horizon import with_record
 
 
 def bars(tf='h4', direction='long', state='held'):
@@ -117,8 +116,6 @@ class SpanModelTests(unittest.TestCase):
 
     def test_production_no_longer_generates_span_inputs(self):
         from fx_system.indicator_refresh import refresh_strategy_indicators
-        from fx_system.strategy_indicator_context import strategy_indicator_context
-        from fx_system.technical_forecast import prepare_track
         from fx_system.dinapoli_research import dma_snapshot,confirmed_fibonacci
         frames={tf:bars(tf) if tf in ('h4','h1','m15','m5') else []
                 for tf in ('w1','d1','h4','h1','m15','m5')}

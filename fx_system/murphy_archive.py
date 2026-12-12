@@ -1,4 +1,5 @@
 """Frozen Issue #124 original price-plan projection for archived assessments."""
+from .price_units import pip_size
 
 def project(record, frames, base, direction, price, plan, higher, background, setup_tf, timing_tf):
     ready = False
@@ -24,7 +25,7 @@ def project(record, frames, base, direction, price, plan, higher, background, se
     if sign * (entry - stop) > 0 and sign * (target - entry) > 0 and stop > 0 and target > 0:
         ready = status == 'ready'
         formation = price if ready else entry
-        pip = .01 if record['pair'].endswith('JPY') else .0001
+        pip = pip_size(record['pair'])
         risk = sign * (formation - stop)
         reward = sign * (target - formation)
         plan.update(entry=formation, trigger_level=entry, stop=stop, target=target,

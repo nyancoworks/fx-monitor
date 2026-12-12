@@ -1,4 +1,5 @@
 """Issue #124 profile. Saved indicator observations fully reproduce the assessment."""
+from .price_units import pip_size
 from copy import deepcopy
 import math
 
@@ -164,7 +165,7 @@ def refresh(record):
                     plan['status'] = 'stopped'
                     break
                 ready = True
-                pip = .01 if record['pair'].endswith('JPY') else .0001
+                pip = pip_size(record['pair'])
                 risk = sign * (price - stop)
                 plan.update(status='ready', entry=price, risk_pips=round(risk / pip, 2))
                 # On a recovery toward the base centre, it is a visible objective.

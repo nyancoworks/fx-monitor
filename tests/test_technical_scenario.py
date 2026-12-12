@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from fx_system.technical_scenario import METHOD, build_outlook, build_plan, refresh
+from fx_system.technical_scenario import METHOD, refresh
 from fx_system.strategy_scenario_assessment import assess_strategy
 from fx_system.scenario_conditions import condition_inputs
 from fx_system.strategy_report import report_records, render_strategy_report
@@ -134,14 +134,18 @@ class TechnicalScenarioTests(unittest.TestCase):
         self.assertEqual(r['practical_review']['status'],'entry_recheck')
         self.assertEqual(report_records({'strategy_assessments':[r]}),[])
 
+    @staticmethod
+    def _path(bars, hourly):
+        return {'decision_data':{'raw':{'m5':bars,'h1':hourly},'provenance':{
+            **{'m5:'+str(b['timestamp']):'Twelve Data' for b in bars},
+            **{'h1:'+str(b['timestamp']):'Twelve Data' for b in hourly}}}}
+
     def test_followthrough_distinguishes_local_entry_and_base_thesis(self):
         from fx_system.scenario_followthrough import observe_frozen_condition
         t=track('daytrade');r=assess(t,'daytrade')
         bars=[{'timestamp':CLOCK+i*300,'open':105,'high':106,'low':102,'close':103} for i in range(12)]
         hourly=[{'timestamp':CLOCK,'open':105,'high':106,'low':102,'close':103}]
-        pair={'decision_data':{'raw':{'m5':bars,'h1':hourly},'provenance':{
-            **{'m5:'+str(b['timestamp']):'Twelve Data' for b in bars},
-            **{'h1:'+str(b['timestamp']):'Twelve Data' for b in hourly}}}}
+        pair=self._path(bars, hourly)
         f=observe_frozen_condition(r,pair,CLOCK+3600)
         self.assertIsNone(f['base_close_withdrawal'])
         self.assertEqual(f['trigger_close_withdrawal']['condition'],'local_setup_failure_crossed')
@@ -152,9 +156,7 @@ class TechnicalScenarioTests(unittest.TestCase):
         r=assess(track('daytrade'),'daytrade')
         bars=[{'timestamp':CLOCK+i*300,'open':121,'high':122,'low':120,'close':121} for i in range(12)]
         hourly=[{'timestamp':CLOCK,'open':121,'high':122,'low':120,'close':121}]
-        pair={'decision_data':{'raw':{'m5':bars,'h1':hourly},'provenance':{
-            **{'m5:'+str(b['timestamp']):'Twelve Data' for b in bars},
-            **{'h1:'+str(b['timestamp']):'Twelve Data' for b in hourly}}}}
+        pair=self._path(bars, hourly)
         f=observe_frozen_condition(r,pair,CLOCK+3600)
         self.assertIsNone(f['base_close_withdrawal'])
         self.assertIsNotNone(f['base_objective_observation'])

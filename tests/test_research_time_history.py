@@ -33,3 +33,24 @@ def test_private_archive_export_only_uses_closed_h1_and_keeps_provenance(tmp_pat
     assert all(bar['session_end_utc'] <= clock for bar in result['pairs']['EURUSD']['d1'])
     assert result['pairs']['USDJPY']['d1'] == []
     assert 'archive' not in result  # H1 originals remain in the existing private state.
+
+
+def load_tests(loader, tests, pattern):
+    """Include the existing fixture-based test in standard unittest discovery."""
+    from contextlib import ExitStack
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest import FunctionTestCase
+    from unittest.mock import patch
+
+    def check_closed_history():
+        with TemporaryDirectory() as tmp, ExitStack() as stack:
+            class Patches:
+                def setattr(self, target, value):
+                    stack.enter_context(patch(target, value))
+
+            test_private_archive_export_only_uses_closed_h1_and_keeps_provenance(
+                Path(tmp), Patches())
+
+    tests.addTest(FunctionTestCase(check_closed_history))
+    return tests

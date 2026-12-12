@@ -1,5 +1,4 @@
 import unittest
-from copy import deepcopy
 from test_practical_review import record
 from fx_system.practical_review import review
 from fx_system.decision_brief import build_brief
