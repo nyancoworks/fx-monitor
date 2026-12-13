@@ -114,11 +114,15 @@ def _refresh(ny=None):
     if not key:raise SystemExit("TWELVE_DATA_API_KEY is required")
     now=int(time.time())
     CACHE.parent.mkdir(parents=True,exist_ok=True)
-    try: cache=json.loads(CACHE.read_text())
-    except (OSError,ValueError):cache={}
+    from .reserved_cache import reopen, replace
+    reservation = json.loads(os.environ.get('FX_CREDIT_RESERVATION', 'null'))
+    if reservation is not None:
+        cache = reopen(CACHE, reservation, now)
+    else:
+        try: cache=json.loads(CACHE.read_text())
+        except (OSError,ValueError):cache={}
     result={"generated_at":now,"source":"Twelve Data","pairs":{},"quality":{},"ready_pairs":[]}
     budget=budget_for_day(cache,now)
-    reservation = json.loads(os.environ.get('FX_CREDIT_RESERVATION', 'null'))
     if reservation is not None:
         budget['credits'] = max(budget['credits'], reservation['baseline'])
         budget['usage_checked'] = reservation['prior_usage_checked']
@@ -526,8 +530,12 @@ def _refresh(ny=None):
         target.write_text(json.dumps(result,separators=(",",":")))
         print("ON_DEMAND_OUTPUT",target,flush=True)
     else:
-        CACHE.write_text(json.dumps(cache,separators=(",",":")))
-        OUTPUT.write_text(json.dumps(result,separators=(",",":")))
+        if reservation is None:
+            replace(CACHE, cache)
+        else:
+            fingerprint = replace(CACHE, cache)
+            result['reserved_cache'] = [reservation['reservation_id'], fingerprint]
+        replace(OUTPUT, result)
     print("READY_PAIRS",len(result["ready_pairs"]),"/",len(PAIRS),flush=True)
 
 

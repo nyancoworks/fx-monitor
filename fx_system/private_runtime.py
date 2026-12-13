@@ -142,10 +142,19 @@ def reserve_collection_credit(root, run_id):
     if path.is_symlink() or not path.resolve().is_relative_to(root):
         raise ValueError('unsafe credit ledger path')
     previous = json.loads(path.read_bytes()) if path.exists() else None
-    cache = json.loads((root/'data/cache.json').read_bytes()).get('_api_budget')
-    ledger = reserve(previous, cache, int(run_id), time.time())
+    from .reserved_cache import read
+    now = time.time()
+    if git(root, 'status', '--porcelain', '--', PATH, 'data/cache.json'):
+        raise ValueError('uncommitted credit inputs')
+    cache, fingerprint = read(root/'data/cache.json', previous, now)
+    if previous is None and cache:
+        raise ValueError('missing credit history')
+    ledger = reserve(previous, cache.get('_api_budget'), int(run_id), now)
+    ledger['cache_sha256'] = fingerprint
     # Two checkouts of the same run must not create identical Git commits.
     ledger['reservation_id'] = uuid4().hex
+    if previous and ledger['reservation_id'] == previous['reservation_id']:
+        raise ValueError('duplicate reservation identifier')
     path.write_text(json.dumps(ledger, sort_keys=True)+'\n')
     if git(root, 'diff', '--cached', '--name-only'):
         raise ValueError('unexpected staged files before credit reservation')
@@ -433,6 +442,8 @@ def save_snapshot(root, run_id, source_commit):
     staged_paths.extend(evidence_paths)
     from .daily_credit import PATH as CREDIT_PATH
     ledger_path = root / CREDIT_PATH
+    if 'reserved_cache' in snapshot and not ledger_path.exists():
+        raise ValueError('reservation disappeared')
     if ledger_path.exists():
         if ledger_path.is_symlink() or not ledger_path.resolve().is_relative_to(root):
             raise ValueError('unsafe credit ledger path')
@@ -442,7 +453,12 @@ def save_snapshot(root, run_id, source_commit):
             raise ValueError('snapshot credit reservation mismatch')
         if type(budget['credits']) is not int or budget['credits'] < ledger['baseline']:
             raise ValueError('snapshot credit counter regressed')
-        ledger['credits'] = budget['credits']
+        from .reserved_cache import verify_pair
+        if ledger != json.loads(git(root, 'show', 'HEAD:'+CREDIT_PATH)):
+            raise ValueError('reservation changed')
+        verify_pair(snapshot, (root/'data/cache.json').read_bytes(), ledger)
+        ledger.update(credits=budget['credits'], settled=True,
+                      cache_sha256=snapshot['reserved_cache'][1])
         ledger_path.write_text(json.dumps(ledger, sort_keys=True)+'\n')
         staged_paths.append(CREDIT_PATH)
     base = git(root, 'rev-parse', 'HEAD')
@@ -455,6 +471,15 @@ def save_snapshot(root, run_id, source_commit):
         'commit', '-m', 'Save scheduled FX observations')
     target = delivery['target_scheduled_for']
     head = git(root, 'rev-parse', 'HEAD')
+    if 'reserved_cache' in snapshot:
+        if (git(root, 'rev-parse', head+'^') != base
+                or git(root, 'rev-parse', head+':data/latest.json') != git(root, 'hash-object', 'data/latest.json')
+                or git(root, 'rev-parse', head+':data/cache.json') != git(root, 'hash-object', 'data/cache.json')
+                or json.loads(git(root, 'show', head+':'+CREDIT_PATH)) != ledger
+                or (root/'data/latest.json').read_bytes() != snapshot_bytes):
+            raise ValueError('unsealed reservation commit')
+        verify_pair(snapshot, (root/'data/cache.json').read_bytes(),
+                    json.loads(git(root, 'show', base+':'+CREDIT_PATH)))
     manifest = {path: git(root, 'rev-parse', f'{head}:{path}') for path in staged}
     push_snapshot(root, deadline=target if delivery.get('isolated_pairs') else None,
                   recovery=(base, target, manifest))
