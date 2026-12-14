@@ -1,6 +1,7 @@
 """Render Issue #124 cards using only same-generation saved evidence."""
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import math
 import re
 
 from .activate_time import swing_line
@@ -343,7 +344,7 @@ def _profit_outlook(record, ready, places):
     return '／'.join(parts)
 
 
-DELIVERY_PRESENTATION = '表示 v33'
+DELIVERY_PRESENTATION = '表示 v34'
 
 
 def _sb_position(frame, direction):
@@ -404,31 +405,35 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     marker = '' if compact else {'買い': '🟢 ', '売り': '🔴 '}.get(status, '⚪ ')
     heading = f'{pair[:3]}/{pair[3:]}｜{LABELS[strategy]}｜{record["grade"] or "評価なし"}'
     entry_label = 'エントリー目安' if ready else '条件確認の基準'
-    metrics = f'損切り幅 {_number(plan["risk_pips"])} pips'
-    if plan['reward_pips'] is not None:
+    risk = plan.get('risk_pips')
+    valid_width = ready and type(risk) in (int, float) and math.isfinite(risk) and risk > 0
+    metrics = f'保存時の初期幅 {_number(risk)} pips' if valid_width else '保存時の初期幅 未確定'
+    if not valid_width:
+        metrics += '｜RR未確定' if ready else '｜RRは条件成立後に評価'
+    elif plan['reward_pips'] is not None and plan['rr'] is not None:
         metrics += f'｜想定利益幅 {_number(plan["reward_pips"])} pips｜RR 1:{_number(plan["rr"])}（費用前）'
     else:
-        metrics += '｜固定目標RRなし' if ready else '｜RRは条件成立後に評価'
-    risk = plan.get('risk_pips')
-    if ready and risk and 0 < risk < 5:
+        metrics += '｜固定目標RRなし'
+    if valid_width and risk < 5:
         metrics += f'｜狭い撤退幅・仮定往復1 pipで幅の{100/risk:.0f}%（参照価格基準）'
     lines = [
         f'### {heading}',
         f'- **{marker}{status}**｜仕掛け条件 {signal}',
-        f'- **{entry_label}** {price("entry")}｜**損切り** {price("stop")}｜**利益の目安** {_profit_outlook(record, ready, places)}',
+        f'- **{entry_label}** {price("entry")}｜**初期損切り** {price("stop")}｜**利益の目安** {_profit_outlook(record, ready, places)}',
         f'- **幅・RR** {metrics}',
     ]
+    closed = plan.get('price_closed_at')
     reference = (f'{price("current")}（{plan["price_timeframe"].upper()} {_clock(plan["price_closed_at"])}確定）'
-                 if plan.get('price_closed_at') else '未確認')
+                 if type(closed) is int and 0 < closed <= record['evaluated_at']
+                 and plan.get('price_timeframe') and plan.get('current') is not None else '未確認')
     condition, separator, stop_reason = record['entry_condition'].partition('。')
     if not separator or not stop_reason.endswith('を撤退目安とする') or plan['stop'] is None:
         condition, stop_reason = record['entry_condition'], ''
     if compact:
         condition = condition[:160]
     condition_label = '仕掛け根拠' if ready else '次に確認'
-    check = '｜現値・気配・参照足以降の高安を確認。撤退水準到達済みなら見送り' if ready else ''
     lines.extend((
-        f'- **参考価格** {reference}{check}',
+        f'- **保存価格** {reference}',
         f'- **{condition_label}** {condition}',
     ))
     if stop_reason:
@@ -538,10 +543,10 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
         lines.append('**SB観測のみ** スパン未確認。仕掛け条件は従来の判定欄を確認。'
                      + '／'.join(separate[:4]) + suffix)
     if caution := _concentration(rows):
-        lines.append(f'**通貨集中の注意** {caution}')
-    lines.append('**報告を確認した時点の仕掛け可否は未確認。** 参考価格は保存確定足。'
-                 '仕掛け条件が消失していれば見送り。')
-    lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷損切り幅（正のpips）で負担割合を確認。'
+        lines.append(f'**通貨集中の注意** {caution}。待機を含む候補の売買方向別件数。実保有額や相関リスクは示しません。')
+    lines.append('**報告を確認した時点の仕掛け可否は未確認。** 受信後は手元の気配で初期損切りまでの残り幅を再確認。'
+                 '保存足以降の高安も確認し、撤退水準に到達済み・条件消失なら見送り。')
+    lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷再確認した残り幅（正のpips）で負担割合を確認。'
                  '幅が狭いほど同じ費用の影響が大きくなります。')
     if any(row.get('candidate_policy') == 'primary_sb_v1' for row in outlook['strategy_assessments']):
         lines.append(f'**判定** 主軸のトレンド方向はSBで判断（{DELIVERY_PRESENTATION}）。'
@@ -549,7 +554,7 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
     else:
         lines.append(f'**判定** 現行SB＋スパン（{DELIVERY_PRESENTATION}）。青色スパンは方向・仕掛け・一部の損切りに使用。')
     lines.append('**監視の順序** 初期損切りは価格水準を確認。仕掛け失敗は下位足、主軸失効は主軸の確定足で確認。'
-                 '順行帯は利益伸長の観測点。利益保護と最終撤退の追加ルールは隔離評価中。')
+                 '順行帯は利益伸長の観測点。利益保護と最終撤退の追加ルールは未採用。')
     lines.append('時間足の矢印 ↑上向き・↓下向き・→優位方向なし・？未確認。')
     if not compact:
         lines.append('強弱ゲージの中央はゼロ、両端は各ペア内の最大絶対値。矢印は前の同期間との差。')
