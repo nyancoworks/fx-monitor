@@ -1,7 +1,4 @@
-import contextlib
-import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -36,9 +33,6 @@ class SnapshotRecovery(unittest.TestCase):
         (self.run/'data/delivery-bundle.json').write_text('saved bundle')
         runtime.git(self.run, 'add', '--', 'data/delivery-bundle.json')
         self.snapshot = self.write(self.run, 'data/latest.json', 'updated')
-        self.context = (self.base, int(time.time())+30, {
-            path:runtime.git(self.run, 'rev-parse', 'HEAD:'+path)
-            for path in ('data/latest.json', 'data/delivery-bundle.json')})
 
     def write(self, root, path, content):
         p = root/path
@@ -54,22 +48,19 @@ class SnapshotRecovery(unittest.TestCase):
         return head
 
     def push(self, **kwargs):
-        with contextlib.redirect_stdout(io.StringIO()):
-            runtime.push_snapshot(self.run, recovery=self.context, **kwargs)
+        runtime.push_snapshot(self.run, **kwargs)
 
     def test_normal_save(self):
         self.push()
         self.assertEqual(runtime.git(self.remote, 'rev-parse', 'main'), self.snapshot)
 
-    def test_non_fast_forward_reapplies_only_production_delta(self):
+    def test_non_fast_forward_preserves_both_tips(self):
         new = self.remote_write('research/REPORT.md', 'research')
-        with patch.dict(os.environ, {'GIT_COMMITTER_NAME':'Test','GIT_COMMITTER_EMAIL':'test@example.invalid'}):
+        with self.assertRaises(runtime.PrivateGitError):
             self.push()
-        self.assertEqual(runtime.git(self.remote, 'rev-parse', 'main^'), new)
-        self.assertEqual(runtime.git(self.remote, 'show', 'main:research/REPORT.md'), 'research')
-        self.assertEqual(runtime.git(self.remote, 'show', 'main:data/latest.json'), 'updated')
-        self.assertEqual(runtime.git(self.remote, 'show', 'main:data/delivery-bundle.json'), 'saved bundle')
-        self.assertEqual(runtime.git(self.remote, 'show', 'main:data/evaluation-evidence/saved.json'), 'old evidence')
+        self.assertEqual(runtime.git(self.remote, 'rev-parse', 'main'), new)
+        self.assertEqual(runtime.git(self.run, 'rev-parse', 'HEAD'), self.snapshot)
+        self.assertEqual(runtime.git(self.remote, 'show', 'main:data/latest.json'), 'old')
 
     def test_newer_production_blocks_old_run(self):
         new = self.remote_write('data/delivery-bundle.json', 'new target')
@@ -90,20 +81,18 @@ class SnapshotRecovery(unittest.TestCase):
             self.push()
         self.assertEqual(runtime.git(self.remote, 'rev-parse', 'main'), new)
 
-    def test_second_push_rejection_does_not_retry(self):
+    def test_rejected_push_does_not_retry(self):
         self.remote_write('research/REPORT.md', 'research')
         real = runtime.git
         attempts = []
         def reject_retry(*args, **kwargs):
             if args[1] == 'push':
                 attempts.append(args)
-                if len(attempts) == 2:
-                    raise runtime.PrivateGitError('push', 'git_rejected')
             return real(*args, **kwargs)
         with patch.object(runtime, 'git', side_effect=reject_retry):
             with self.assertRaises(runtime.PrivateGitError):
                 self.push()
-        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(attempts), 1)
         self.assertEqual(runtime.git(self.remote, 'show', 'main:data/latest.json'), 'old')
 
     def test_reservation_is_remote_before_fetch_and_stale_same_run_cannot_publish(self):

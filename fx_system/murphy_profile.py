@@ -83,7 +83,7 @@ def assess(pair, strategy, clock, inputs, strength):
     })
 
 
-def refresh(record):
+def refresh(record, *, audit=None):
     strategy, clock = record['strategy'], record['evaluated_at']
     higher, background, base_tf, setup_tf, timing_tf = TIMEFRAMES[strategy]
     frames = record['murphy_inputs']
@@ -174,6 +174,23 @@ def refresh(record):
                     plan.update(target=base['center'], reward_pips=round(reward / pip, 2),
                                 rr=round(reward / risk, 2))
                 break
+            if audit is not None and 'state' in audit and plan['status'] in ('ready','stopped'):
+                from .scenario_guard import event
+                event(audit, source_tf, frame, sign, correction, clock, plan['status'])
+            if ready and (audit is not None or 'expiry_v2' in record):
+                from .scenario_guard import guard
+                if audit is None:
+                    check = record['expiry_v2']
+                    if check not in ('invalid','hold'):
+                        raise ValueError('bad expiry evidence')
+                else:
+                    check = guard(audit, sign, plan['stop'])
+                if check not in ('ready', 'reentry'):
+                    ready = False
+                    plan.update(status='stopped' if check == 'invalid' else 'waiting',
+                                entry=None, risk_pips=None, target=None, rr=None, reward_pips=None)
+                    record['expiry_v2'] = check
+                    condition = '途中到達・失効' if check == 'invalid' else '途中経路確認待ち'
             grade = 'A' if ready and supported and not opposed else 'B'
             reason = '主軸は調整局面' if correction else '主軸SBと青色スパンが同方向'
             if independent and not correction:

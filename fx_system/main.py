@@ -118,6 +118,10 @@ def _refresh(ny=None):
     reservation = json.loads(os.environ.get('FX_CREDIT_RESERVATION', 'null'))
     if reservation is not None:
         cache = reopen(CACHE, reservation, now)
+        from .initial69 import history
+        previous = json.loads(OUTPUT.read_bytes())
+        proof = history(OUTPUT.parent.parent, previous, cache, reservation['run_id'],
+                        json.loads(os.environ.get('FX_EXPIRY_RECEIPT', 'null')), reservation)
     else:
         try: cache=json.loads(CACHE.read_text())
         except (OSError,ValueError):cache={}
@@ -501,6 +505,9 @@ def _refresh(ny=None):
     # Evaluate the two Murphy strategies directly from verified indicator frames.
     result["scheduled_outlook"]=build_outlook_with_saved_calendar(
         result["pairs"],result["quality"],evaluated_at=final_now)
+    if not selected and reservation is not None:
+        from .scenario_guard import apply
+        apply(result, cache, previous, reservation['run_id'], proof)
     assessments=result["scheduled_outlook"]["strategy_assessments"]
     print("SCHEDULED_STRATEGY_SUMMARY",json.dumps({
         "evaluated_at":final_now,"assessment_count":len(assessments),

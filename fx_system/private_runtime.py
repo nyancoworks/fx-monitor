@@ -52,7 +52,7 @@ def git(root, *args, timeout=None):
     return result.stdout.decode().strip()
 
 
-def push_snapshot(root, *, deadline=None, recovery=None):
+def push_snapshot(root, *, deadline=None):
     expected = git(root, 'rev-parse', 'HEAD')
     timeout = None
     if deadline is not None:
@@ -67,9 +67,6 @@ def push_snapshot(root, *, deadline=None, recovery=None):
         else:
             git(root, *args, timeout=timeout)
     except PrivateGitError as failure:
-        if failure.operation == 'push' and failure.reason == 'git_rejected' and recovery:
-            recover_snapshot(root, expected, deadline, recovery)
-            return
         if failure.operation != 'push' or failure.reason != 'git_timeout':
             raise
         # A server may accept the commit before the client times out. Verify
@@ -77,62 +74,6 @@ def push_snapshot(root, *, deadline=None, recovery=None):
         remote = git(root, 'ls-remote', '--refs', 'origin', 'refs/heads/main')
         if remote != expected + '\trefs/heads/main':
             raise failure
-
-
-def recover_snapshot(root, snapshot, deadline, context):
-    base, target, manifest = context
-    deadline = deadline if deadline is not None else target
-    remote = None
-    outcome = 'blocked'
-    try:
-        if deadline is None or deadline <= time.time():
-            raise PrivateGitError('push', 'recovery_deadline')
-        git(root, 'fetch', '--no-tags', 'origin', 'refs/heads/main',
-            timeout=min(30, deadline-time.time()))
-        remote = git(root, 'rev-parse', 'FETCH_HEAD')
-        if remote == base:
-            raise PrivateGitError('push', 'no_remote_advance')
-        git(root, 'merge-base', '--is-ancestor', base, remote)
-        chain = git(root, 'rev-list', '--parents', f'{base}..{remote}').splitlines()
-        if not chain or len(chain) > 16:
-            raise PrivateGitError('push', 'unexpected_lineage')
-        for line in chain:
-            parts = line.split()
-            if len(parts) != 2:
-                raise PrivateGitError('push', 'unexpected_lineage')
-            commit, parent = parts
-            paths = git(root, 'diff', '--name-only', '--no-renames', parent, commit).splitlines()
-            if not paths or any(not path.startswith('research/') and path != 'work-latest.json'
-                                for path in paths):
-                raise PrivateGitError('push', 'production_or_unknown_change')
-        if deadline <= time.time():
-            raise PrivateGitError('push', 'recovery_deadline')
-        # Reparent the exact validated production delta without importing the
-        # original checkout's research tree or touching its working files.
-        for path, blob in manifest.items():
-            if git(root, 'rev-parse', f'{snapshot}:{path}') != blob:
-                raise PrivateGitError('push', 'snapshot_identity_mismatch')
-        git(root, 'reset', '--keep', remote)
-        git(root, '-c', 'user.name=github-actions[bot]', '-c',
-            'user.email=41898286+github-actions[bot]@users.noreply.github.com',
-            'cherry-pick', snapshot)
-        restored = git(root, 'rev-parse', 'HEAD')
-        for path, blob in manifest.items():
-            if git(root, 'rev-parse', f'{restored}:{path}') != blob:
-                raise PrivateGitError('push', 'snapshot_identity_mismatch')
-        if (git(root, 'diff', '--raw', '--no-abbrev', base, snapshot)
-                != git(root, 'diff', '--raw', '--no-abbrev', remote, restored)):
-            raise PrivateGitError('push', 'snapshot_delta_mismatch')
-        outcome = 'retry_failed'
-        push_snapshot(root, deadline=deadline)
-        outcome = 'recovered'
-    except PrivateGitError as failure:
-        outcome = failure.reason if outcome == 'blocked' else outcome
-        raise PrivateGitError('push', 'git_rejected') from None
-    finally:
-        print('FX_SNAPSHOT_RECOVERY ' + json.dumps({
-            'base':base, 'remote':remote, 'target':target,
-            'failure':'git_rejected', 'result':outcome}, sort_keys=True), flush=True)
 
 
 def reserve_collection_credit(root, run_id):
@@ -211,7 +152,21 @@ def run_private(command, *, root, log, env, timeout=720):
 def prepare_optional_calendar(root, run_id, env):
     """Optional provider failure must not stop the existing FX refresh."""
     from .economic_calendar_collection import collection_enabled
-    from .official_economic_collection import prepare
+    from .official_economic_collection import prepare, PATH as official
+    from .economic_calendar_collection import _persist
+    env = dict(env)
+    env.pop('FX_EXPIRY_RECEIPT', None)
+
+    def persist(directory, files):
+        if directory != root.resolve() or files != [directory / official]:
+            raise ValueError('unexpected official writer')
+        parent = git(directory, 'rev-parse', 'HEAD')
+        blob = git(directory, 'hash-object', str(official))
+        _persist(directory, files)
+        head = git(directory, 'rev-parse', 'HEAD')
+        if head != parent:
+            env['FX_EXPIRY_RECEIPT'] = json.dumps([parent, head, blob])
+
     try:
         enabled = collection_enabled(root)
     except Exception:
@@ -221,7 +176,7 @@ def prepare_optional_calendar(root, run_id, env):
     env = {**env, 'FX_ECONOMIC_CALENDAR_SAVED_ENABLED': 'true',
            'FX_OFFICIAL_ECONOMIC_ENABLED': 'true'}
     try:
-        prepare(root)
+        prepare(root, persist=persist)
     except Exception:
         env['FX_OFFICIAL_ECONOMIC_REFRESH_FAILED'] = 'true'
     return env
@@ -276,6 +231,27 @@ def repository_size_kib():
     return None
 
 
+def current_writer(env, commit):
+    ref = 'refs/heads/main'
+    if (env.get('GITHUB_RUN_ATTEMPT') != '1' or env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or env.get('GITHUB_REF') != ref or git(CODE_ROOT, 'rev-parse', 'HEAD') != commit
+            or git(CODE_ROOT, 'ls-remote', '--refs', 'origin', ref) != commit + '\t' + ref):
+        raise ValueError('inactive writer')
+
+
+def check_delivery(bundle, source, blob, path):
+    from .delivery_bundle import SCHEMA, read_for_slot, encode_bundle
+    if bundle['schema'] != SCHEMA:
+        raise ValueError('unexpected delivery contract')
+    if bundle['status'] == 'saved':
+        target = bundle['target_scheduled_for']
+        read_for_slot(encode_bundle(bundle), target)
+        if bundle['source'] != source or bundle['snapshot_git_blob_sha'] != blob:
+            raise ValueError('unbound delivery')
+        if path.exists() and (json.loads(path.read_bytes()).get('target_scheduled_for') or 0) >= target:
+            raise ValueError('slot already committed')
+
+
 def save_snapshot(root, run_id, source_commit):
     from .strength_export import build_strength_export
     from .strategy_report_export import build_strategy_report_export
@@ -283,7 +259,24 @@ def save_snapshot(root, run_id, source_commit):
     from .delivery_bundle import PATH as BUNDLE_PATH, build_bundle, encode_bundle
     snapshot_bytes = (root/'data/latest.json').read_bytes()
     snapshot = json.loads(snapshot_bytes)
-    old = json.loads(git(root, 'show', 'HEAD:data/latest.json'))
+    from .daily_credit import PATH as CREDIT_PATH
+    base = git(root, 'rev-parse', 'HEAD')
+    old = json.loads(git(root, 'show', base+':data/latest.json'))
+    ledger_path = root / CREDIT_PATH
+    reserved = ledger_path.exists()
+    if reserved:
+        from .scenario_guard import verify
+        from .reserved_cache import verify_pair
+        if ledger_path.is_symlink() or not ledger_path.resolve().is_relative_to(root):
+            raise ValueError('unsafe credit ledger path')
+        ledger = json.loads(ledger_path.read_bytes())
+        if ledger['run_id'] != int(run_id) or ledger != json.loads(git(root, 'show', base+':'+CREDIT_PATH)):
+            raise ValueError('reservation changed')
+        cache_bytes = (root/'data/cache.json').read_bytes()
+        verify(snapshot, json.loads(cache_bytes), base, run_id)
+        verify_pair(snapshot, cache_bytes, ledger)
+    elif 'reserved_cache' in snapshot or 'expiry_required' in old or 'expiry_required' in snapshot:
+        raise ValueError('reservation disappeared')
     if snapshot['generated_at'] <= old.get('generated_at', 0):
         raise ValueError('snapshot did not advance; preserve existing data')
     source = {'source_repository': CODE_REPOSITORY, 'source_commit': source_commit,
@@ -409,7 +402,10 @@ def save_snapshot(root, run_id, source_commit):
     delivery_path.write_text(json.dumps(delivery, ensure_ascii=False, sort_keys=True) + '\n')
     delivery_path.chmod(0o600)
     bundle_path = root/BUNDLE_PATH
-    bundle_path.write_text(encode_bundle(build_bundle(delivery, summary)), encoding='utf-8')
+    bundle = build_bundle(delivery, summary)
+    if reserved:
+        check_delivery(bundle, source, strategy_report['snapshot_git_blob_sha'], bundle_path)
+    bundle_path.write_text(encode_bundle(bundle), encoding='utf-8')
     bundle_path.chmod(0o600)
     (root/'data/source.json').write_text(json.dumps(source, sort_keys=True) + '\n')
     (root/'data/currency-strength.json').write_text(json.dumps(compact, ensure_ascii=False, sort_keys=True,
@@ -440,28 +436,14 @@ def save_snapshot(root, run_id, source_commit):
     if history_path.exists():
         staged_paths.append('data/time-history.json')
     staged_paths.extend(evidence_paths)
-    from .daily_credit import PATH as CREDIT_PATH
-    ledger_path = root / CREDIT_PATH
-    if 'reserved_cache' in snapshot and not ledger_path.exists():
-        raise ValueError('reservation disappeared')
-    if ledger_path.exists():
-        if ledger_path.is_symlink() or not ledger_path.resolve().is_relative_to(root):
-            raise ValueError('unsafe credit ledger path')
-        ledger = json.loads(ledger_path.read_bytes())
-        budget = snapshot['api_budget']
-        if ledger['run_id'] != int(run_id) or ledger['utc_day'] != budget['utc_day']:
-            raise ValueError('snapshot credit reservation mismatch')
-        if type(budget['credits']) is not int or budget['credits'] < ledger['baseline']:
-            raise ValueError('snapshot credit counter regressed')
-        from .reserved_cache import verify_pair
-        if ledger != json.loads(git(root, 'show', 'HEAD:'+CREDIT_PATH)):
-            raise ValueError('reservation changed')
-        verify_pair(snapshot, (root/'data/cache.json').read_bytes(), ledger)
-        ledger.update(credits=budget['credits'], settled=True,
+    if reserved:
+        if (git(root, 'rev-parse', 'HEAD') != base or
+                json.loads(ledger_path.read_bytes()) != ledger):
+            raise ValueError('reservation changed before staging')
+        ledger.update(credits=snapshot['api_budget']['credits'], settled=True,
                       cache_sha256=snapshot['reserved_cache'][1])
         ledger_path.write_text(json.dumps(ledger, sort_keys=True)+'\n')
         staged_paths.append(CREDIT_PATH)
-    base = git(root, 'rev-parse', 'HEAD')
     git(root, 'add', '--', *staged_paths)
     staged = git(root, 'diff', '--cached', '--name-only').splitlines()
     if not set(staged) <= set(staged_paths):
@@ -471,18 +453,15 @@ def save_snapshot(root, run_id, source_commit):
         'commit', '-m', 'Save scheduled FX observations')
     target = delivery['target_scheduled_for']
     head = git(root, 'rev-parse', 'HEAD')
-    if 'reserved_cache' in snapshot:
-        if (git(root, 'rev-parse', head+'^') != base
-                or git(root, 'rev-parse', head+':data/latest.json') != git(root, 'hash-object', 'data/latest.json')
-                or git(root, 'rev-parse', head+':data/cache.json') != git(root, 'hash-object', 'data/cache.json')
-                or json.loads(git(root, 'show', head+':'+CREDIT_PATH)) != ledger
-                or (root/'data/latest.json').read_bytes() != snapshot_bytes):
+    if reserved:
+        if (git(root, 'rev-parse', head+'^') != base or
+                json.loads(git(root, 'show', head+':'+CREDIT_PATH)) != ledger):
             raise ValueError('unsealed reservation commit')
-        verify_pair(snapshot, (root/'data/cache.json').read_bytes(),
-                    json.loads(git(root, 'show', base+':'+CREDIT_PATH)))
-    manifest = {path: git(root, 'rev-parse', f'{head}:{path}') for path in staged}
-    push_snapshot(root, deadline=target if delivery.get('isolated_pairs') else None,
-                  recovery=(base, target, manifest))
+        for name, raw in [('data/latest.json', snapshot_bytes), ('data/cache.json', cache_bytes)]:
+            if ((root/name).read_bytes() != raw or
+                    git(root, 'rev-parse', head+':'+name) != git(root, 'hash-object', '--no-filters', name)):
+                raise ValueError('staged checkpoint changed')
+    push_snapshot(root, deadline=target if delivery.get('isolated_pairs') else None)
     # Reuse the acknowledged snapshot push; long-term storage must not add a
     # second remote read just to establish which input was already saved.
     receipt = root/'.private-run'/run_id/'snapshot.receipt.json'
@@ -513,6 +492,8 @@ def main():
         if (not run_id.isdigit() or not re.fullmatch('[0-9a-f]{40}', commit) or
                 not verify_identity(os.environ.get('GITHUB_REPOSITORY'), os.environ.get('GITHUB_REF'))):
             raise ValueError('trusted code run identity required')
+        if not enabled() and os.environ.get('GITHUB_ACTIONS') == 'true' and args.stage in ('restore','refresh','snapshot'):
+            current_writer(os.environ, commit)
         root = private_root(args.state)
         verify_ready(root)
         environment = offline_environment(os.environ) if enabled() else os.environ
