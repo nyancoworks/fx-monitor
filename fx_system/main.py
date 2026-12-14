@@ -118,7 +118,7 @@ def _refresh(ny=None):
     reservation = json.loads(os.environ.get('FX_CREDIT_RESERVATION', 'null'))
     if reservation is not None:
         cache = reopen(CACHE, reservation, now)
-        from .initial69 import history
+        from .scenario_guard import history
         previous = json.loads(OUTPUT.read_bytes())
         proof = history(OUTPUT.parent.parent, previous, cache, reservation['run_id'],
                         json.loads(os.environ.get('FX_EXPIRY_RECEIPT', 'null')), reservation)
