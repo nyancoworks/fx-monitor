@@ -111,6 +111,8 @@ class MurphyProfileTest(unittest.TestCase):
         for card in report['sections']['swing']:
             record = next(r for r in selected(outlook) if r['pair'] == card['pair'] and r['strategy'] == 'swing')
             places = 3 if record['pair'].endswith('JPY') else 5
+            while round(record['price_plan']['stop'], places) == round(record['price_plan']['entry'], places) and places < 10:
+                places += 1
             self.assertIn(f"損切り** {record['price_plan']['stop']:.{places}f}", card['text'])
             self.assertIn('W1↑ D1↑ H4↑ H1↑ M15↑', card['text'])
             self.assertIn('通貨強弱未確認', card['text'])
@@ -176,9 +178,10 @@ class MurphyProfileTest(unittest.TestCase):
         record = deepcopy(self.outlook['strategy_assessments'][0])
         plan = record['price_plan']
         self.assertLess(plan['stop'], plan['entry'])
-        self.assertIsNone(plan['target'])
+        self.assertGreater(plan['target'], plan['entry'])
         record['murphy_inputs']['m5']['close'] = plan['stop']
         self.assertEqual(refresh(record)['price_plan']['status'], 'stopped')
+        self.assertIsNone(record['price_plan']['target'])
         self.assertFalse(record['ready_to_consider'])
         self.assertEqual(record['direction'], 'long')
 
@@ -196,6 +199,8 @@ class MurphyProfileTest(unittest.TestCase):
     def test_correction_requires_recovery_and_can_project_centre(self):
         row = deepcopy(self.outlook['strategy_assessments'][0])
         frames = row['murphy_inputs']
+        for frame in frames.values():
+            frame.pop('sb_context', None)  # legacy saved projection
         frames['h4'].update(direction=None, sb_phase='correction', sb_direction='short',
                             center=frames['m5']['close'] + .002)
         self.assertEqual(refresh(row)['price_plan']['status'], 'waiting')
@@ -244,3 +249,120 @@ class MurphyProfileTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PracticalSB(unittest.TestCase):
+    def test_follow_closed_only(self):
+        from fx_system.scenario_followthrough import _sb_follow
+        old = dict(pair='EURUSD', strategy='daytrade', evaluated_at=CLOCK-3600,
+                   direction='long', reference_timeframe='h1', price_plan={'signal_tf':'m5'})
+        facts = dict(lag='above', bias='long', outside=True, was_outside=True)
+        frame = dict(status='available', closed_at=CLOCK, sb_context=facts)
+        current = dict(old, evaluated_at=CLOCK, murphy_inputs={'h1':frame, 'm5':frame})
+        def reasons():
+            return [x['reason'] for x in _sb_follow(old,current,CLOCK)]
+        self.assertEqual(reasons(), ['方向側1σ外継続']*2)
+        facts.update(outside=False, inside=True, width='flat')
+        self.assertEqual(reasons(), ['継続条件未確認']*2)
+        facts.update(width='contracting')
+        self.assertTrue(all('利益保護' in r for r in reasons()))
+        facts.update(lag='below', bias='short')
+        self.assertTrue(all('撤退' in r for r in reasons()))
+        for stamp in (CLOCK-3600,CLOCK+1,None):
+            frame.update(closed_at=stamp)
+            self.assertEqual(reasons(), ['新規確定足未確認']*2)
+
+    def test_regular_entry_without_blue(self):
+        data,quality = inputs()
+        observations = capture(data,quality,CLOCK)
+        for frame in observations.values():
+            frame['span'] = {}
+        row = assess('EURUSD','daytrade',CLOCK,observations,{})
+        self.assertTrue(row['ready_to_consider'])
+        self.assertEqual(row['price_plan']['stop'],observations['m5']['reaction_low'])
+        plan = row['price_plan']
+        self.assertEqual(plan['target'], observations['h4']['bands']['2']['upper'])
+        self.assertEqual(plan['rr'], round((plan['target']-plan['entry'])/(plan['entry']-plan['stop']),2))
+        self.assertEqual(plan['reward_pips'], round((plan['target']-plan['entry'])*10000,2))
+        self.assertIn(f"{plan['target']:.5f}", _delivery_card(row,None,{},[])['text'])
+        row.pop('upper_reference_v1')
+        self.assertIsNone(refresh(row)['price_plan']['target'])
+
+    def test_nearest_reference_both_sides(self):
+        from fx_system.murphy_profile import reference_levels
+        for sign in (1,-1):
+            frames = {tf: dict(status='available', center=100+sign*gap,
+                      bands={'1':dict(upper=100+sign*.0001, lower=100-sign)})
+                      for tf,gap in [('w1',.0023),('d1',.0021)]}
+            self.assertEqual(reference_levels(frames, ('w1','d1'),100,sign,3),
+                             [(100+sign*.0021,'D1中心')])
+            for f in frames.values():
+                f['center'] = None
+            self.assertEqual(reference_levels(frames, ('w1','d1'),100,sign,3), [])
+
+    def test_breakout_boundaries(self):
+        from fx_system.murphy_profile import sb_context
+        bars = [dict(close=10.,high=11.,low=9.) for _ in range(23)]
+        sb = dict(bandwidth_state='expanding',lagging_span={'location':'above'},
+                  bands={str(i):dict(upper=10+i,lower=10-i) for i in (1,2,3)})
+        for side,sign in [('above',1),('below',-1)]:
+            sb['lagging_span']['location']=side
+            for gap,phase in [(1,'transition'),(2,'breakout_watch'),(2.1,'breakout')]:
+                bars[-1]['close']=10+sign*gap
+                self.assertEqual(sb_context(sb,bars)['phase'],phase)
+        self.assertEqual(sb_context(sb,bars[1:]),{})
+
+    def test_follow_saved_prices_and_closes_are_separate(self):
+        from fx_system.scenario_followthrough import observe_frozen_condition
+        data, quality = inputs()
+        old = assess('EURUSD','daytrade',CLOCK,capture(data,quality,CLOCK),{})
+        current = deepcopy(old)
+        current['evaluated_at'] += 3600
+        for frame in current['murphy_inputs'].values():
+            frame['closed_at'] += 3600
+        stamps = list(range(CLOCK,CLOCK+3600,300))
+        bars = [dict(timestamp=t,open=1.22,low=1.21,high=1.23,close=1.22) for t in stamps]
+        pair = dict(decision_data=dict(raw=dict(m5=bars),
+                    provenance={'m5:'+str(t):'Twelve Data' for t in stamps}))
+        def check():
+            return observe_frozen_condition(old,pair,CLOCK+3600,current=current)
+        result = check()
+        self.assertFalse(result['invalidation_touch']['is_close_based_withdrawal'])
+        self.assertFalse(result['is_entry_or_fill'])
+        self.assertEqual([r['tf'] for r in result['sb_follow']],['h1','m5'])
+        bars.pop()
+        self.assertEqual(check()['status'],'incomplete_saved_candles')
+        self.assertNotIn('sb_follow',check())
+
+    def test_actual_signal_drives_followthrough_metadata(self):
+        from fx_system.scenario_followthrough import observe_frozen_condition
+        data, quality = inputs()
+        for strategy, default, actual, step in [('swing','m15','h1',3600), ('daytrade','m5','m15',900)]:
+            frames = capture(data,quality,CLOCK)
+            frames[default]['direction'] = None
+            row = assess('EURUSD',strategy,CLOCK+301,frames,{})
+            self.assertEqual(row['trigger_timeframe'], default)
+            self.assertEqual(row['price_plan']['signal_tf'], actual)
+            bars = [dict(timestamp=t,open=1.,low=1.,high=1.,close=1.)
+                    for t in range(CLOCK+600,CLOCK+3600,300)]
+            pair = dict(decision_data=dict(raw=dict(m5=bars),
+                        provenance={'m5:'+str(b['timestamp']):'Twelve Data' for b in bars}))
+            result = observe_frozen_condition(row,pair,CLOCK+3600)
+            self.assertEqual(result['confirmation_timeframe'],actual)
+            self.assertEqual(result['withdrawal_timeframes'],[row['reference_timeframe'],actual])
+            self.assertEqual(result['excluded_initial_confirmation_seconds'],step-301)
+            bars.pop()
+            self.assertEqual(observe_frozen_condition(row,pair,CLOCK+3600)['status'],
+                             'incomplete_saved_candles')
+
+    def test_contraction_requires_inward_slopes_and_unchanged_bias(self):
+        from fx_system.murphy_profile import sb_context
+        bars = [dict(close=10+i%2,high=11,low=9) for i in range(23)]
+        bars[-2]['close']=15
+        sb = dict(bandwidth_state='contracting',lagging_span={'location':'above'},
+                  bands={str(i):dict(upper=10+i*.2,lower=10-i*.2) for i in (1,2,3)})
+        self.assertEqual(sb_context(sb,bars)['phase'],'correction')
+        sb['bands']['3']['upper']=20
+        self.assertEqual(sb_context(sb,bars)['phase'],'transition')
+        sb['lagging_span']['location']='below'
+        self.assertEqual(sb_context(sb,bars)['phase'],'transition')

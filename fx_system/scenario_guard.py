@@ -110,13 +110,15 @@ def event(audit, tf, frame, sign, correction, clock, status):
     old = audit['state'].get(side)
     sid = f"{audit['key']}/{side}/{tf}/{t}"
     opposite = 'below' if sign == 1 else 'above'
-    crossing = (frame['span']['previous']['blue_position'] == opposite
-                and frame['span']['last']['blue_position'] == ('above' if sign == 1 else 'below'))
+    crossing = (frame['span'].get('previous', {}).get('blue_position') == opposite
+                and frame['span'].get('last', {}).get('blue_position') == ('above' if sign == 1 else 'below'))
+    if 'sb_context' in frame and not correction:
+        crossing = frame['sb_phase'] in ('resume', 'breakout')
     item = dict(id=sid, signal=t, available=clock, closed=clock,
                 basis=[tf, 'recovery' if correction else 'trend'], audited=t)
     audit.update(item=item, side=side, prior=old, crossing=crossing, step=step)
     if status == 'stopped':
-        stop = frame['reaction_low' if sign == 1 else 'reaction_high'] if correction else frame['span']['last']['blue']
+        stop = frame['reaction_low' if sign == 1 else 'reaction_high'] if correction or 'sb_context' in frame else frame['span']['last']['blue']
         expire(audit, stop, t)
 
 

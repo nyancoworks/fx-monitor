@@ -6,7 +6,7 @@ import re
 
 from .activate_time import swing_line
 from .economic_calendar_report import _event_clock
-from .murphy_profile import TIMEFRAMES, selected
+from .murphy_profile import TIMEFRAMES, selected, price_places
 
 JST = timezone(timedelta(hours=9))
 LABELS = {'swing': 'スイング', 'daytrade': 'デイトレード'}
@@ -163,7 +163,8 @@ def _technical_context(base):
     blue_side = {'above': '上', 'below': '下', 'inside': '一致'}.get(
         span.get('last', {}).get('blue_position'), '未確認')
     sb_phase = {'gradual_trend': '緩やかなトレンド', 'trend':'トレンド', 'expanding_trend':'拡大トレンド',
-                'correction': '調整', 'range': 'もみ合い', 'transition':'移行'}.get(base.get('sb_phase'), '未確認')
+                'breakout': '放れ初動', 'breakout_watch': '放れ確認待ち', 'resume': '回帰候補',
+                'compression': '収縮', 'correction': '調整', 'range': 'もみ合い', 'transition':'移行'}.get(base.get('sb_phase'), '未確認')
     return span, blue_side, sb_phase
 
 
@@ -321,6 +322,25 @@ def _profit_outlook(record, ready, places):
     if not ready:
         return '条件成立時に再評価'
     tf = record['reference_timeframe']
+    frames = record.get('murphy_inputs', {})
+    if record.get('upper_reference_v1'):
+        levels = plan.get('upper_levels')
+        if not levels:
+            return '上位足の順行水準未確定'
+        return '参考 ' + '／'.join(f"{item['basis']} {item['price']:.{places}f}" for item in levels)
+    if 'sb_context' in frames.get(tf, {}):
+        sign = 1 if record['direction'] == 'long' else -1
+        levels = []
+        for upper in TIMEFRAMES[record['strategy']][:2]:
+            f = frames[upper]
+            if f['status'] != 'available':
+                continue
+            for name, value in [('中心', f['center'])] + [
+                    (side+n+'σ', band[key]) for n, band in f['bands'].items()
+                    for side,key in (('+','upper'),('−','lower'))]:
+                if sign*(value-plan['entry']) > 0 and round(value,places) != round(plan['entry'],places):
+                    levels.append((abs(value-plan['entry']), f'{upper.upper()}{name} {value:.{places}f}'))
+        return '参考 ' + '／'.join(v for _,v in sorted(levels)[:2]) if levels else '上位足の順行水準未確認'
     if plan['target'] is not None:
         return f"第1目安 {plan['target']:.{places}f}（{tf.upper()}センター）｜第2は次の確定足で再評価"
     frame = record.get('murphy_inputs', {}).get(tf, {})
@@ -381,9 +401,7 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     pair, strategy = record['pair'], record['strategy']
     plan = record['price_plan']
     prices = {plan[k] for k in ('current', 'entry', 'stop', 'target') if plan[k] is not None}
-    places = 3 if pair.endswith('JPY') else 5
-    while places < 10 and len({round(value, places) for value in prices}) < len(prices):
-        places += 1
+    places = price_places(pair, prices)
 
     def price(key):
         value = plan[key]
@@ -413,7 +431,7 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
     elif plan['reward_pips'] is not None and plan['rr'] is not None:
         metrics += f'｜想定利益幅 {_number(plan["reward_pips"])} pips｜RR 1:{_number(plan["rr"])}（費用前）'
     else:
-        metrics += '｜固定目標RRなし'
+        metrics += '｜参考RR未確定' if record.get('upper_reference_v1') else '｜固定目標RRなし'
     if valid_width and risk < 5:
         metrics += f'｜狭い撤退幅・仮定往復1 pipで幅の{100/risk:.0f}%（参照価格基準）'
     lines = [
@@ -460,6 +478,9 @@ def _delivery_card(record, time_context, previous, events, *, compact=False):
         if strategy == 'swing' and time_context:
             label = '時間分析' if (time_context or {}).get('display_revision') == 2 else '日足の時間分析'
             lines.append(f'- **{label}** {swing_line(time_context)}')
+    for item in (previous or {}).get('previous_condition_followthrough', {}).get('sb_follow', []):
+        stamp = datetime.fromtimestamp(item['closed_at'], JST).strftime('%m/%d %H:%M JST') if 'closed_at' in item else ''
+        lines.append(f"- **前回案の終値確認** {(item['tf'] or '不明').upper()} {stamp} {item['reason']}")
     change = _previous_change(previous, include_plan_status=True)
     lines.append(f'- **前回比** {change[:130] if compact else change}')
     return {'pair': pair, 'strategy': strategy, 'heading': heading,
@@ -548,7 +569,10 @@ def _render_delivery(outlook, scores, previous, target, *, compact=False):
                  '保存足以降の高安も確認し、撤退水準に到達済み・条件消失なら見送り。')
     lines.append('**費用** 実測スプレッド・滑り・手数料は未確認。想定する往復費用（pips）÷再確認した残り幅（正のpips）で負担割合を確認。'
                  '幅が狭いほど同じ費用の影響が大きくなります。')
-    if any(row.get('candidate_policy') == 'primary_sb_v1' for row in outlook['strategy_assessments']):
+    if any('sb_context' in row['murphy_inputs'][row['reference_timeframe']] for row in outlook['strategy_assessments']):
+        lines.append('**判定** 主軸・下位足のSBを確認。青色スパンは調整時の回復確認に使用。'
+                     '上位足は参考水準。分割利確は裁量。60分間隔では途中の変化を捉え切れず、約定・建玉は未確認。')
+    elif any(row.get('candidate_policy') == 'primary_sb_v1' for row in outlook['strategy_assessments']):
         lines.append(f'**判定** 主軸のトレンド方向はSBで判断（{DELIVERY_PRESENTATION}）。'
                      '青色スパンは下位足の仕掛けや一部の損切りに使用。')
     else:

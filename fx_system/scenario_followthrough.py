@@ -22,7 +22,40 @@ def _aggregate(rows, seconds, start, end, input_seconds=300):
     return result
 
 
-def observe_frozen_condition(record, pair, through):
+def _sb_follow(record, current, through):
+    """Use only the restored same-generation assessment bound by continuity."""
+    result = []
+    if not current or current.get('evaluated_at') != through or any(
+            current.get(k) != record.get(k) for k in ('pair','strategy')):
+        return result
+    for tf in (record['reference_timeframe'], record['price_plan'].get('signal_tf')):
+        if not tf:
+            result.append(dict(tf=None, reason='旧保存の仕掛け足未確認'))
+            continue
+        frame = current.get('murphy_inputs', {}).get(tf, {})
+        closed = frame.get('closed_at')
+        facts = frame.get('sb_context') or {}
+        item = dict(tf=tf, reason='新規確定足未確認')
+        result.append(item)
+        if (current.get('assessment') == 'evaluation_pending' or frame.get('status') != 'available'
+                or type(closed) is not int or not record['evaluated_at'] < closed <= through
+                or facts.get('lag') not in ('inside','above','below')):
+            continue
+        item['closed_at'] = closed
+        if facts.get('bias') != record['direction']:
+            item['reason'] = '遅行基調変化・撤退検討'
+        elif facts.get('outside') and facts.get('was_outside'):
+            item['reason'] = '方向側1σ外継続'
+        elif facts.get('inside') and facts.get('width') == 'contracting':
+            item['reason'] = '1σ内・帯収縮で利益保護検討'
+        elif facts.get('outside') is False and facts.get('inside') is False:
+            item['reason'] = '反対側1σ突破・撤退検討'
+        else:
+            item['reason'] = '継続条件未確認'
+    return result
+
+
+def observe_frozen_condition(record, pair, through, *, current=None):
     """Observe an original plan without replacing it with the current local level.
 
     The caller binds both assessments and the supplied candles to immutable
@@ -53,7 +86,9 @@ def observe_frozen_condition(record, pair, through):
         return out
     if validate_conditions(record):
         return {**out, 'status': 'saved_condition_unverified'}
-    seconds = {'m5': 300, 'm15': 900, 'h1': 3600}.get(record.get('trigger_timeframe'))
+    # The configured timing frame can differ from the actual saved signal.
+    confirmation_tf = prices.get('signal_tf') if murphy else record.get('trigger_timeframe')
+    seconds = {'m5': 300, 'm15': 900, 'h1': 3600}.get(confirmation_tf)
     base_seconds = {'h1': 3600, 'h4': 14400}.get(record.get('reference_timeframe'))
     levels = record.get('reference_levels', {})
     from .technical_scenario import METHOD as TECHNICAL_METHOD
@@ -72,8 +107,8 @@ def observe_frozen_condition(record, pair, through):
             or not indicator_timing and (not positive(level) or target is not None and not sign*(target-level)>0 or not sign*(level-stop)>0)):
         return {**out, 'status': 'saved_price_plan_unavailable'}
     out.update(original_level=level, original_target=target, original_invalidation=stop,
-               confirmation_timeframe=record['trigger_timeframe'],
-               withdrawal_timeframes=[record['reference_timeframe'],record['trigger_timeframe']],
+               confirmation_timeframe=confirmation_tf,
+               withdrawal_timeframes=[record['reference_timeframe'],confirmation_tf],
                condition_route=plan['route'])
     if technical:
         out.update(target_scope='conditional_path_objective_not_confirmed_structure',
@@ -113,9 +148,9 @@ def observe_frozen_condition(record, pair, through):
                excluded_initial_confirmation_seconds=(clock+seconds-1)//seconds*seconds-clock,
                excluded_final_m5_seconds=through % 300,
                boundary_candles_are_not_fully_observed=True)
-    if not expected and seconds != 3600:
+    if not expected and (murphy or seconds != 3600):
         return {**out, 'status': 'awaiting_whole_future_candles'}
-    if missing and seconds != 3600:
+    if missing and (murphy or seconds != 3600):
         return {**out, 'status': 'incomplete_saved_candles'}
     future = [rows[t] for t in expected] if not missing else []
     for bar in future:
@@ -128,6 +163,8 @@ def observe_frozen_condition(record, pair, through):
                 out[name] = {'bar_opened_at': bar['timestamp'], 'bar_closed_at': bar['timestamp']+300,
                              'level': price, 'is_close_based_withdrawal': False}
     if murphy:
+        if current is not None:
+            out['sb_follow'] = _sb_follow(record, current, through)
         out['status'] = 'observed_saved_candles'
         return out
     # Production H4 is derived from verified H1, not from potentially different

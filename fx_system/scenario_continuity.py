@@ -187,11 +187,13 @@ def build_continuity(current_bundle, source, blob, previous_bundle=None, previou
                 snapshot=json.loads(current_snapshot_bytes)
                 if snapshot.get('evaluated_at')==source['evaluated_at'] and isinstance(snapshot.get('pairs'),dict):
                     from .scenario_followthrough import observe_frozen_condition
+                    latest={(r['pair'],r['strategy']):r for r in current['scheduled_outlook']['strategy_assessments']}
                     old={(r['pair'],r['strategy']):r for r in previous['scheduled_outlook']['strategy_assessments']}
                     for row in rows:
                         try:
                             follow=observe_frozen_condition(old[row['pair'],row['strategy']],
-                                snapshot['pairs'].get(row['pair'],{}),source['evaluated_at'])
+                                snapshot['pairs'].get(row['pair'],{}),source['evaluated_at'],
+                                current=latest[row['pair'],row['strategy']])
                         except (ValueError,KeyError,TypeError,AttributeError,OverflowError):
                             follow={'status':'followup_input_invalid','condition_observation':None}
                         row['previous_condition_followthrough']=follow
