@@ -102,7 +102,9 @@ class GitHubStorage:
 
     def request(self, method, path, *, body=None, raw=None, binary=False, missing=False):
         url = 'https://api.github.com/repos/'+REPOSITORY+path
-        if method == 'UPLOAD':
+        from requests.exceptions import ConnectTimeout, Timeout
+        upload = method == 'UPLOAD'
+        if upload:
             method = 'POST'
             url = 'https://uploads.github.com/repos/'+REPOSITORY+path
         headers = {'Authorization':'Bearer '+self.token, 'X-GitHub-Api-Version':'2026-03-10',
@@ -115,8 +117,19 @@ class GitHubStorage:
             self.reserve(1)
             self.calls += 1
             self.last_status = 0
-            response = self.session.request(method, url, headers=headers, json=body, data=raw,
-                                            timeout=(10, 30), allow_redirects=False, stream=True)
+            try:
+                response = self.session.request(method, url, headers=headers, json=body, data=raw,
+                                                timeout=(10, 30), allow_redirects=False, stream=True)
+            except Timeout as error:
+                # Only connection establishment is safe to retry for an upload.
+                # A missing acknowledgement may mean the asset already exists.
+                if retries >= 2 or not (method == 'GET' or
+                                        (upload and isinstance(error, ConnectTimeout))):
+                    raise
+                self.reserve(1)
+                retries += 1
+                time.sleep(2 ** retries)
+                continue
             self.last_status = response.status_code
             try:
                 rate = response.headers.get('X-RateLimit-Remaining')

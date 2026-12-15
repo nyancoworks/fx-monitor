@@ -205,6 +205,41 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):a.request('GET','')
         self.assertEqual(a.calls,3)
 
+    @patch('fx_system.backtest_release_store.time.sleep')
+    def test_connect_timeout_before_upload(self, sleep):
+        from requests.exceptions import ConnectTimeout
+        from unittest.mock import Mock
+        session = Mock()
+        session.request.side_effect = [ConnectTimeout(), Response(201)]
+        api = GitHubStorage('synthetic', session=session)
+        api.calls = 15
+        self.assertEqual(api.request('UPLOAD', '/test', raw=b'data'), {})
+        self.assertEqual(api.calls, 17)
+        self.assertEqual(session.request.call_args_list[0], session.request.call_args_list[1])
+        sleep.assert_called_once_with(2)
+
+    @patch('fx_system.backtest_release_store.time.sleep')
+    def test_timeout_limits_and_uncertain_writes(self, sleep):
+        from requests.exceptions import ConnectTimeout, ReadTimeout, Timeout
+        from unittest.mock import Mock
+        for method, error, start, count, raised in (
+                ('GET', ReadTimeout, 0, 3, ReadTimeout),
+                ('UPLOAD', ConnectTimeout, 0, 3, ConnectTimeout),
+                ('UPLOAD', ConnectTimeout, 63, 1, ValueError),
+                ('UPLOAD', ReadTimeout, 0, 1, ReadTimeout),
+                ('UPLOAD', Timeout, 0, 1, Timeout),
+                ('PATCH', ConnectTimeout, 0, 1, ConnectTimeout),
+                ('DELETE', ConnectTimeout, 0, 1, ConnectTimeout)):
+            with self.subTest(method=method, error=error, start=start):
+                session = Mock()
+                session.request.side_effect = error()
+                api = GitHubStorage('synthetic', session=session)
+                api.calls = start
+                with self.assertRaises(raised):
+                    api.request(method, '/test')
+                self.assertEqual(api.calls, start + count)
+                self.assertEqual(session.request.call_count, count)
+
     def test_write_failure_not_retried(self):
         for method in ('UPLOAD','PATCH','DELETE'):
             s=Session([Response(503)]);a=GitHubStorage('synthetic-token',session=s)
