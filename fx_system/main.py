@@ -117,16 +117,11 @@ def _refresh(ny=None):
     from .reserved_cache import reopen, replace
     reservation = json.loads(os.environ.get('FX_CREDIT_RESERVATION', 'null'))
     if reservation is not None:
-        recovery = reservation.pop('recovery82', False)
-        committed = reservation.copy()
-        if recovery:
-            from .recovery_once import EXTRA
-            reservation['credits'] -= EXTRA
         cache = reopen(CACHE, reservation, now)
         from .scenario_guard import history
         previous = json.loads(OUTPUT.read_bytes())
         proof = history(OUTPUT.parent.parent, previous, cache, reservation['run_id'],
-                        json.loads(os.environ.get('FX_EXPIRY_RECEIPT', 'null')), committed)
+                        json.loads(os.environ.get('FX_EXPIRY_RECEIPT', 'null')), reservation)
     else:
         try: cache=json.loads(CACHE.read_text())
         except (OSError,ValueError):cache={}
@@ -533,9 +528,6 @@ def _refresh(ny=None):
         ("algorithm","advisory_only","evaluated_at","status","universe","lookback_h1_bars",
          "coverage_pairs","expected_pairs","start_closed_at","end_closed_at",
          "scores","ranking","observations","fit_rmse_log_pct")},ensure_ascii=False),flush=True)
-    if reservation and recovery and not selected and result["all_pairs_ready"]:
-        from .recovery_once import collect
-        collect(OUTPUT.parent.parent, budget, reservation, key)
     result["api_budget"]={**budget,"remaining_safe_requests":max(0,DAILY_LIMIT-DAILY_RESERVE-budget["credits"])}
     print("API_BUDGET",json.dumps(result["api_budget"]),flush=True)
     if selected:
