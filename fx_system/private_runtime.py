@@ -91,6 +91,8 @@ def reserve_collection_credit(root, run_id):
     if previous is None and cache:
         raise ValueError('missing credit history')
     ledger = reserve(previous, cache.get('_api_budget'), int(run_id), now)
+    from .direct_week import claim
+    claim(ledger,previous,cache,now)
     ledger['cache_sha256'] = fingerprint
     # Two checkouts of the same run must not create identical Git commits.
     ledger['reservation_id'] = uuid4().hex

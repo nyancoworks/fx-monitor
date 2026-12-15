@@ -493,14 +493,37 @@ def _refresh(ny=None):
                 retry_after=retry_after_seconds(exc.response.headers.get("Retry-After"),time.time())
                 provider_blocked_until=time.monotonic()+retry_after
                 cache["_primary_retry_after_until"]=int(time.time())+retry_after
-    # Re-evaluate every pair at a single fresh clock; missing bars stay NOT_READY.
+    from .direct_week import migrate, pending, estimate, fetch_week, KEY
     final_now=int(time.time())
+    weekly_cache=cache
+    weekly_deadline=min(deadline,retry_deadline)
+    due=False
+    if reservation and not selected:
+        migrate(cache, OUTPUT.parent.parent, final_now)
+        count=len(pending(cache,final_now))
+        due=bool(count and target.isdecimal() and time.monotonic()>=provider_blocked_until)
+        current=all(any(row['timestamp']==(final_now//seconds-1)*seconds
+                        for row in data['decision_data']['raw'][tf])
+                    for data in result['pairs'].values()
+                    for tf,seconds in (('m5',300),('h1',3600)))
+        # Keep the ordinary M5 reference clock if responses cross a bar boundary.
+        remaining=min(weekly_deadline-time.monotonic(),300-time.time()%300)
+        if due and current and estimate(count)<remaining:
+            from copy import deepcopy
+            before={KEY:deepcopy(cache.get(KEY,{}))}
+            fetch_week(cache,reservation,minute_quota,weekly_deadline,key)
+            done=int(time.time())
+            if done//300==final_now//300 and time.monotonic()<weekly_deadline:
+                final_now=done
+            else:
+                weekly_cache=before
+            due=False
     result["collection_diagnostics"]={"rate_wait_seconds":round(rate_wait,3),
         "deadline_remaining_seconds":round(deadline-time.monotonic(),3),
         "credit_baseline":reservation["baseline"] if reservation else None,
         "credit_reserved_total":reservation["credits"] if reservation else None}
     result["evaluated_at"]=final_now
-    finalize_pairs(result, ny, final_now)
+    finalize_pairs(result, ny, final_now, weekly_cache=weekly_cache)
     result['refresh_elapsed_seconds']=round(time.monotonic()-refresh_started,2)
     # Evaluate the two Murphy strategies directly from verified indicator frames.
     result["scheduled_outlook"]=build_outlook_with_saved_calendar(
@@ -528,6 +551,8 @@ def _refresh(ny=None):
         ("algorithm","advisory_only","evaluated_at","status","universe","lookback_h1_bars",
          "coverage_pairs","expected_pairs","start_closed_at","end_closed_at",
          "scores","ranking","observations","fit_rmse_log_pct")},ensure_ascii=False),flush=True)
+    if due and result["all_pairs_ready"]:
+        fetch_week(cache,reservation,minute_quota,weekly_deadline,key)
     result["api_budget"]={**budget,"remaining_safe_requests":max(0,DAILY_LIMIT-DAILY_RESERVE-budget["credits"])}
     print("API_BUDGET",json.dumps(result["api_budget"]),flush=True)
     if selected:
@@ -546,7 +571,7 @@ def _refresh(ny=None):
     print("READY_PAIRS",len(result["ready_pairs"]),"/",len(PAIRS),flush=True)
 
 
-def finalize_pairs(result, ny, final_now):
+def finalize_pairs(result, ny, final_now, *, weekly_cache=None):
     result["ready_pairs"]=[]
     if ny is not None:
         ny.synchronize(result)
@@ -557,6 +582,8 @@ def finalize_pairs(result, ny, final_now):
         data["m5"]={"candles":refreshed_m5[-100:],"quality":assess(refreshed_m5,"m5",final_now)}
         ny_context=ny.context(name,final_now) if ny is not None else None
         verified,quality=evaluate_pair(data,final_now,ny_context=ny_context)
+        from .direct_week import bind
+        bind(verified,quality,weekly_cache or {},name[:3]+'/'+name[3:],final_now)
         data["decision_quality"]=quality
         indicator_frames, input_quality = contiguous_indicator_frames(
             verified, quality, ny_study=(ny_context or {}).get("study"))
@@ -564,7 +591,7 @@ def finalize_pairs(result, ny, final_now):
         indicator_frames, data['indicator_history'] = extend_from_archive(
             indicator_frames, ny.pair_checkpoint(name) if ny is not None else None, name,
             ny_context or {}, quality, final_now)
-        # Publish the verified NY17 macro candles, not the retired native D1 placeholders.
+        # D1 uses NY17. W1 is provider-only.
         for macro_tf in ("d1","w1"):
             data[macro_tf]={"candles":verified[macro_tf][-100:],
                             "quality":quality["timeframes"][macro_tf]}

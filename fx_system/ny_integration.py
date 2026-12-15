@@ -109,7 +109,7 @@ class NYIntegration:
                 blockers.append('NY source availability audit failed')
             if any(r['pair']==pair and dt.datetime.fromisoformat(r['available_at_utc'])>clock for r in value['receipts']):blockers.append('NY H1 unavailable at evaluation clock')
             try:study=snapshot(value['archive'],pair,clock,publication_lag_seconds=self.lag,closed_holidays=self.holidays,
-                               indicator_daily_limit=MACRO_TARGETS['d1'])
+                               indicator_daily_limit=MACRO_TARGETS['d1'], daily_only=self.mode=='adopt')
             except Exception:blockers.append('NY snapshot validation failed')
         context={'mode':self.mode,'evaluated_at':now,'study':study,'blockers':list(dict.fromkeys(blockers)),
                 'observed_availability':availability,

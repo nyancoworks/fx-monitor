@@ -102,7 +102,7 @@ def validate_state(state):
         raise ValueError('source event/materialization mismatch')
 
 
-def snapshot(state, pair, as_of, *, publication_lag_seconds=0, closed_holidays=(), indicator_daily_limit=None):
+def snapshot(state, pair, as_of, *, publication_lag_seconds=0, closed_holidays=(), indicator_daily_limit=None, daily_only=False):
     validate_state(state)
     aware(as_of)
     if pair not in PAIRS or type(publication_lag_seconds) is not int or publication_lag_seconds < 0:
@@ -114,7 +114,7 @@ def snapshot(state, pair, as_of, *, publication_lag_seconds=0, closed_holidays=(
              if rows else latest)
     minimum = max(60, sum(1 for i in range(max(0,(latest-first).days)+1)
                          if (first+dt.timedelta(days=i)).weekday()<5))
-    study = build_shadow(rows, as_of, minimum=minimum)
+    study = build_shadow(rows, as_of, minimum=minimum, daily_only=daily_only)
     # Holidays are explicit blocking annotations, never synthetic/omitted bars.
     holidays = {dt.date.fromisoformat(d).isoformat() for d in closed_holidays}
     blocked = sorted(holidays.intersection(x['trading_date_ny'] for x in study['d1']))

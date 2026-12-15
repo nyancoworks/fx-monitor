@@ -103,15 +103,12 @@ def extend_study(directory, pair, archived, study, clock):
     if not manifest or not manifest['pairs'].get(pair):
         return study
     joined = joined_hours(directory, pair, archived, manifest, int(clock.timestamp()))
-    combined = build_shadow(joined.values(), clock, minimum=WEEKDAY_WINDOW)
+    combined = build_shadow(joined.values(), clock, minimum=WEEKDAY_WINDOW, daily_only=True)
     extended = dict(study)
-    for tf, key, limit in (('d1', 'indicator_d1', 250), ('w1', 'indicator_w1', 200)):
-        existing = study[tf][-limit:]
-        candidate = combined[tf][-limit:]
-        by_session = {row['trading_date_ny' if tf == 'd1' else 'week_start_ny']: row
-                      for row in candidate}
-        session = 'trading_date_ny' if tf == 'd1' else 'week_start_ny'
-        if (existing and candidate and candidate[-1] == existing[-1]
-                and all(by_session.get(row[session], row) == row for row in existing)):
-            extended[key] = candidate
+    existing = study['d1'][-250:]
+    candidate = combined['d1'][-250:]
+    by_session = {row['trading_date_ny']: row for row in candidate}
+    if (existing and candidate and candidate[-1] == existing[-1]
+            and all(by_session.get(row['trading_date_ny'], row) == row for row in existing)):
+        extended['indicator_d1'] = candidate
     return extended

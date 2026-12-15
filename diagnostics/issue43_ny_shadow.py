@@ -63,7 +63,7 @@ def aggregate_one(rows_by_timestamp, trading_date, as_of, source="Twelve Data"):
     }, None
 
 
-def build_shadow(rows, as_of, minimum=60):
+def build_shadow(rows, as_of, minimum=60, *, daily_only=False):
     if type(minimum) is not int or minimum <= 0:
         raise ValueError("minimum must be positive")
     if as_of.tzinfo is None or as_of.utcoffset() is None:
@@ -100,7 +100,7 @@ def build_shadow(rows, as_of, minimum=60):
         else:
             d1.append(value)
     weekly = defaultdict(list)
-    for bar in d1:
+    for bar in (() if daily_only else d1):
         date = dt.date.fromisoformat(bar["trading_date_ny"])
         monday = date - dt.timedelta(days=date.weekday())
         weekly[monday.isoformat()].append(bar)

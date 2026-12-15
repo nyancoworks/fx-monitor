@@ -32,6 +32,11 @@ def contiguous_indicator_frames(frames, quality, *, ny_study=None):
                       'target_count': MACRO_TARGETS[tf], 'calendar': evidence.get('calendar'),
                       'source_quality_ok': evidence.get('ok') is True,
                       'source_attested_by_this_check': False, 'entry_permission': False}
+        from .direct_week import CALENDAR
+        if tf == 'w1' and evidence.get('calendar') == CALENDAR:
+            diagnostics[tf] = {**diagnostic, 'status': 'provider_inferred' if rows else 'unavailable',
+                               'target_count':79, 'input_count':len(rows), 'prefix_excluded':0}
+            continue
         if evidence.get('calendar') != NY17:
             diagnostics[tf] = {**diagnostic, 'status': 'calendar_unverified',
                                'input_count': len(rows), 'prefix_excluded': 0}
