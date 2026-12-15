@@ -91,6 +91,8 @@ def reserve_collection_credit(root, run_id):
     if previous is None and cache:
         raise ValueError('missing credit history')
     ledger = reserve(previous, cache.get('_api_budget'), int(run_id), now)
+    from .recovery_once import extend, PIN
+    extra = PIN and extend(git(root, 'rev-parse', 'HEAD'), previous, ledger, now)
     ledger['cache_sha256'] = fingerprint
     # Two checkouts of the same run must not create identical Git commits.
     ledger['reservation_id'] = uuid4().hex
@@ -104,6 +106,8 @@ def reserve_collection_credit(root, run_id):
         'user.email=41898286+github-actions[bot]@users.noreply.github.com',
         'commit', '-m', 'Reserve collection API credits')
     push_snapshot(root)
+    if extra:
+        ledger = dict(ledger, recovery84=True)
     return ledger
 
 
@@ -436,6 +440,13 @@ def save_snapshot(root, run_id, source_commit):
     if history_path.exists():
         staged_paths.append('data/time-history.json')
     staged_paths.extend(evidence_paths)
+    from .recovery_once import FILE, PIN, EXTRA
+    isolated = root/FILE
+    if (PIN and reserved and ledger['credits']-ledger['baseline'] == 49+EXTRA
+            and isolated.is_file() and not isolated.is_symlink() and isolated.stat().st_size):
+        record = json.loads(isolated.read_bytes())
+        if record['run'] == int(run_id) and len(record['attempts']) <= EXTRA:
+            staged_paths.append(FILE)
     if reserved:
         if (git(root, 'rev-parse', 'HEAD') != base or
                 json.loads(ledger_path.read_bytes()) != ledger):
