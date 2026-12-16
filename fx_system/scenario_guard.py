@@ -144,25 +144,31 @@ def expire(audit, stop, through):
     audit['state'][audit['side']] = dict(item, stop=stop, audited=through)
 
 
+def _hold(audit, reason):
+    audit['hold_reason'] = reason
+    return 'hold'
+
+
 def guard(audit, sign, stop):
+    audit.pop('hold_reason', None)
     old, item = audit['prior'], audit['item']
     t, clock = item['signal'], item['closed']
     if old and (t <= old['closed'] or item['id'] == old['id']):
         return 'invalid'
     if old:
         if t == old.get('resumed') and item['id'] != old.get('resumed_id'):
-            return 'hold'
+            return _hold(audit, 'timeframe_conflict')
         if t < old.get('resumed', 0):
             return 'invalid'
         if 'resumed' not in old and not (audit['crossing'] and t-audit['step'] >= old['closed']):
-            return 'hold'
+            return _hold(audit, 'reentry_pending')
     if not math.isfinite(stop) or stop <= 0:
-        return 'hold'
+        return _hold(audit, 'invalid_stop')
     for stamp in range(t, clock//300*300, 300):
         b = audit['bars'].get(stamp)
         if (not b or not all(math.isfinite(v) for v in b)
                 or not 0 < b[3] <= min(b[1], b[4]) <= max(b[1], b[4]) <= b[2]):
-            return 'hold'
+            return _hold(audit, 'm5_path')
         if b[3] <= stop if sign == 1 else b[2] >= stop:
             expire(audit, stop, stamp+300)
             return 'invalid'

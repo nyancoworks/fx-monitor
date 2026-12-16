@@ -154,7 +154,20 @@ def price_places(pair, values):
     return places
 
 
+HOLD_CONDITIONS = {
+    'reentry_pending': '再仕掛けの条件未成立。失効後の新たな再開条件を確認',
+    'timeframe_conflict': '同時刻の再開信号で時間足が競合。仕掛け足を確認',
+    'invalid_stop': '初期ストップが不正。仕掛け足の高値・安値を確認',
+    'm5_path': 'M5経路の欠損・不正。途中の確定足を確認',
+}
+
+
 def refresh(record, *, audit=None):
+    if audit is not None:
+        record.pop('hold_reason', None)
+    elif 'hold_reason' in record and (record.get('expiry_v2') != 'hold'
+                                      or record['hold_reason'] not in HOLD_CONDITIONS):
+        raise ValueError('invalid hold reason')
     strategy, clock = record['strategy'], record['evaluated_at']
     higher, background, base_tf, setup_tf, timing_tf = TIMEFRAMES[strategy]
     frames = record['murphy_inputs']
@@ -270,12 +283,15 @@ def refresh(record, *, audit=None):
                         raise ValueError('bad expiry evidence')
                 else:
                     check = guard(audit, sign, plan['stop'])
+                    if check == 'hold':
+                        record['hold_reason'] = audit['hold_reason']
                 if check not in ('ready', 'reentry'):
                     ready = False
                     plan.update(status='stopped' if check == 'invalid' else 'waiting',
                                 entry=None, risk_pips=None, target=None, rr=None, reward_pips=None)
                     record['expiry_v2'] = check
-                    condition = '途中到達・失効' if check == 'invalid' else '途中経路確認待ち'
+                    condition = '途中到達・失効' if check == 'invalid' else HOLD_CONDITIONS.get(
+                        record.get('hold_reason'), '途中経路確認待ち')
             if ready and practical and record.get('upper_reference_v1'):
                 places = price_places(record['pair'], {price, plan['stop']})
                 levels = reference_levels(frames, (higher, background), price, sign, places)
