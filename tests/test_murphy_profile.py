@@ -113,14 +113,15 @@ class MurphyProfileTest(unittest.TestCase):
             places = 3 if record['pair'].endswith('JPY') else 5
             while round(record['price_plan']['stop'], places) == round(record['price_plan']['entry'], places) and places < 10:
                 places += 1
-            self.assertIn(f"損切り** {record['price_plan']['stop']:.{places}f}", card['text'])
+            self.assertIn(f"初期価格停止 {record['price_plan']['stop']:.{places}f}", card['text'])
             self.assertIn('W1↑ D1↑ H4↑ H1↑ M15↑', card['text'])
-            self.assertIn('通貨強弱未確認', card['text'])
-            self.assertIn('分析時に成立｜仕掛け可否は報告時未確認', card['text'])
+            self.assertIn('分析時成立', card['text'])
         body = delivery['report_text']
+        self.assertIn('通貨強弱未確認',body)
+        self.assertEqual(body.count('報告時の有効性'),1)
         self.assertLess(body.index('通貨集中の注意'), body.index('スイング TOP3'))
-        self.assertIn('報告を確認した時点の仕掛け可否は未確認', body)
-        self.assertIn('政策資料・公式日程', body)
+        self.assertIn('報告時の有効性、現在値、約定・保有は未確認', body)
+        self.assertIn('政策・日程は保存範囲', body)
         self.assertLessEqual(len(body.encode('utf-8')), 16_000)
 
     def test_delivery_distinguishes_a_saved_stop_from_waiting(self):
@@ -132,18 +133,16 @@ class MurphyProfileTest(unittest.TestCase):
         self.assertIn('分析時に失効', body)
         self.assertNotIn('分析時に成立', body)
 
-    def test_delivery_falls_back_to_plain_text_at_size_limit(self):
+    def test_delivery_oversize_does_not_silently_truncate_critical_condition(self):
         outlook = deepcopy(self.outlook)
         for row in outlook['strategy_assessments']:
             row['entry_condition'] = '検証用の長い仕掛け条件' * 800
-        report = {'status': 'saved', 'source': SOURCE, 'snapshot_git_blob_sha': 'a' * 40}
-        result = build_task_report(report, None, None, None, outlook=outlook)
-        self.assertIn('簡潔版', result['report_text'])
-        self.assertLessEqual(len(result['report_text'].encode('utf-8')), 16_000)
-        self.assertEqual([r['pair'] for r in selected(outlook)],
-                         [card['pair'] for cards in result['sections'].values() for card in cards])
-        self.assertNotIn('🟢', result['report_text'])
-        self.assertIn('分析時に成立', result['report_text'])
+        report = {'schema':'saved_strategy_report_v1','status': 'saved', 'source': SOURCE, 'snapshot_git_blob_sha': 'a' * 40,
+                  'assessment_counts':outlook['assessment_counts'], 'assessment_summaries':[{k:r.get(k) for k in ('pair','strategy','assessment','grade','direction')} for r in outlook['strategy_assessments']]}
+        slot = {**report, 'status':'assigned', 'target_scheduled_for': CLOCK+600}
+        result = build_task_report(report, None, slot, None, outlook=outlook)
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertIsNone(result['report_text'])
 
     def test_auxiliary_changes_cannot_change_decisions_or_ranking(self):
         def judgment(rows):
@@ -366,3 +365,4 @@ class PracticalSB(unittest.TestCase):
         self.assertEqual(sb_context(sb,bars)['phase'],'transition')
         sb['lagging_span']['location']='below'
         self.assertEqual(sb_context(sb,bars)['phase'],'transition')
+

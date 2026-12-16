@@ -224,7 +224,10 @@ def _build_task_report(report, strength, slot, continuity, swing_records=None):
 def build_task_report(report, strength, slot, continuity, swing_records=None, *, outlook=None):
     # This optional projection must not prevent saving the original judgment.
     try:
-        if outlook and outlook.get('murphy_profile_version') in (1, 2) and report.get('status') == 'saved':
+        if outlook and outlook.get('murphy_profile_version') == 2 and report.get('status') == 'saved':
+            from .murphy_support_candidate import candidate_task_report
+            result = candidate_task_report(report, strength, slot, continuity, outlook)
+        elif outlook and outlook.get('murphy_profile_version') == 1 and report.get('status') == 'saved':
             from .murphy_report import task_report
             result = task_report(report, strength, slot, continuity, outlook)
         else:
@@ -265,3 +268,4 @@ def build_delivery_report(task_report, diagnostic, *, now=None):
             'status': 'saved' if ready else 'unavailable',
             'report_text': text if ready else None,
             **({'isolated_pairs': sorted(isolated)} if ready and isolated else {})}
+
