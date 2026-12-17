@@ -379,6 +379,13 @@ def save_snapshot(root, run_id, source_commit):
             task_report['report_text'] = (
                 f'{header}\n\n**一部評価保留** {names}（必須足欠損）。候補順位は正常ペア内。'
                 f'継続監視は該当ペアを保留。通貨強弱は検証済みH1を使用。\n{remainder}')
+    # Display-only reference for this newly validated snapshot. Apply after the
+    # existing isolation warning so optional text cannot exhaust its budget.
+    if diagnostic_view['validation']['passed'] is True:
+        from .mt4_macd_reference_candidate import project_new_generation
+        task_report = project_new_generation(snapshot_bytes, task_report,
+                                             expected_source_commit=source_commit,
+                                             expected_run_id=int(run_id))
     (root/'data/task-report.json').write_text(
         json.dumps(task_report, ensure_ascii=False, sort_keys=True, allow_nan=False)+'\n')
     (root/'data/task-report.json').chmod(0o600)
