@@ -255,6 +255,75 @@ def _condition_text(row, data):
     return value.replace('下位足の方向側1σ外継続・再開を確認','下位SB順行1σ外・再開').replace(
         '調整中。下位足の再拡大と青色スパン回復を確認','調整中：下位SB再拡大・青Span回復')
 
+def _current_wait_text(row, data):
+    """Explain only the saved current decision; never infer a previous hold.
+
+    Mirrors the documented lower-frame eligibility checks for display only.
+    Unknown or contradictory evidence is not turned into a reason.
+    """
+    condition = row['entry_condition']
+    hold = row.get('hold_reason')
+    if hold in HOLD_CONDITIONS:
+        explanation = HOLD_CONDITIONS[hold]
+        return '現行待機：'+explanation+('｜確認条件：'+condition if condition != explanation else '')
+    if row.get('expiry_v2') == 'hold':
+        return '現行待機：'+condition
+    expected = {
+        '下位足の方向側1σ外継続・再開を確認': False,
+        '調整中。下位足の再拡大と青色スパン回復を確認': True,
+    }
+    check = expected.get(condition)
+    direction = row.get('direction')
+    if (condition not in expected or direction not in SIGN
+            or row.get('ready_to_consider') is not False
+            or row.get('price_plan', {}).get('status') != 'waiting'):
+        return '現行待機理由未確認｜確認条件：'+condition
+    frames = row['murphy_inputs']
+    base = frames.get(row['reference_timeframe'], {})
+    if (base.get('sb_phase') == 'correction') != check:
+        return '現行待機理由未確認｜確認条件：'+condition
+    sign = SIGN[direction]
+    own, opposite = ('above','below') if sign == 1 else ('below','above')
+    reasons = []
+    for tf in TIMEFRAMES[row['strategy']][-2:]:
+        frame = frames.get(tf, {})
+        current = frame.get('direction')
+        phase = frame.get('sb_phase')
+        if frame.get('status') != 'available' or not closed(frame.get('closed_at'), row['evaluated_at']):
+            reason = '確定足/SB未確認'
+        elif current is None:
+            reason = SIDE[direction]+'方向未成立'+('（'+PHASE[phase]+'）' if phase in PHASE else '')
+        elif current != direction:
+            reason = SIDE[current]+'方向（逆行）' if current in SIGN else '方向未確認'
+        elif check and phase != 'resume':
+            reason = '再開局面未成立'
+        elif check:
+            span = frame.get('span') or {}
+            last = span.get('last', {}).get('blue_position')
+            previous = span.get('previous', {}).get('blue_position')
+            if last not in ('above','below','inside') or previous not in ('above','below','inside'):
+                reason = '青Span回復未確認'
+            elif (last, previous) != (own, opposite):
+                reason = '青Span回復未成立'
+            else:
+                reason = None
+        else:
+            reason = None
+        if reason is None:
+            entry = frame.get('close')
+            stop = frame.get('reaction_low' if sign == 1 else 'reaction_high')
+            if not pos(entry) or not pos(stop):
+                reason = '初期停止根拠未確認'
+            elif sign*(entry-stop) <= 0:
+                reason = '初期価格停止幅未成立'
+            else:
+                # Matching saved prerequisites without a recorded hold cannot
+                # explain a waiting decision. Do not make up a blocker.
+                return '現行待機理由未確認｜確認条件：'+condition
+        reasons.append(tf.upper()+' '+reason)
+    return ('現行待機：'+'／'.join(reasons)+'｜確認条件：'+_condition_text(row,data))
+
+
 def _time_brief(time):
     """Retain price evidence and time hits without repeating the common caution."""
     text=time_text(time,True).removesuffix('（両端込み・独自近似、方向/許可には使わない）')
@@ -302,7 +371,7 @@ def _render(outlook, rows, metadata, previous, scores, target, *, compact):
         places=price_places(pair,{plan[k] for k in ('current','entry','stop','target') if pos(plan.get(k))})
         def price(k):return f"{plan[k]:.{places}f}" if pos(plan.get(k)) else '未確定'
         head=f"### {pair[:3]}/{pair[3:]}｜{row['grade'] or '評価なし'}｜{SIDE[d['direction']]}｜{d['state']}"
-        condition=_condition_text(row,d)
+        condition=_current_wait_text(row,d) if d['state']=='待機' else _condition_text(row,d)
         base=f"SB基調{SIDE[d['bias']]}・{PHASE.get(d['phase'],'未確認')}"
         if d['correction_direction']:base+='（調整方向概念 '+SIDE[d['correction_direction']]+'、候補とは別）'
         reason=row['grade_reason']
@@ -321,6 +390,17 @@ def _render(outlook, rows, metadata, previous, scores, target, *, compact):
                               (f"・RR 1:{plan['rr']}" if pos(plan.get('rr')) else '・RR未確定'))
             if pos(risk) and risk<5:price_line.append(f"狭い停止幅、仮定往復1pipで幅の{100/risk:.0f}%")
         # Waiting candidates retain any real reference levels; never invent entry.
+        elif d['state']=='待機':
+            # Keep actual reference levels, but group unset plan parts on one
+            # line; missing levels are never an assertion of non-arrival.
+            fields = (('entry','入口'),('stop','停止'),('target','利益目安'))
+            known = [label+' '+price(k) for k,label in fields if pos(plan.get(k))]
+            missing = [label for k,label in fields if not pos(plan.get(k))]
+            if known:
+                price_line.append('条件参考 '+'・'.join(known))
+            if missing:
+                suffix = '；価格停止・第1利益観測未確認' if not known and d['price_stop']==d['objective']=='unknown' else ''
+                price_line.append('価格計画未確定（'+'・'.join(missing)+suffix+'）')
         elif pos(plan.get('entry')) or pos(plan.get('stop')) or pos(plan.get('target')):
             price_line.append(f"条件参考 入口 {price('entry')}｜停止 {price('stop')}｜利益目安 {price('target')}")
         if d['price_verified']:price_line.append(f"保存 {price('current')} {plan['price_timeframe'].upper()} {ts(plan['price_closed_at'])}")
@@ -331,7 +411,13 @@ def _render(outlook, rows, metadata, previous, scores, target, *, compact):
             price_status='価格停止/第1利益観測：'+_price_state(stop)
         else:
             price_status='価格停止：'+_price_state(stop)+'／第1利益観測：'+_price_state(obj)
-        card.append('- **撤退・保護** '+price_status+'｜主軸終値参考 '+_frame_text(d['main'],pair,clock)+
+        if (d['state']=='待機' and stop==obj=='unknown'
+                and not any(pos(plan.get(k)) for k in ('entry','stop','target'))):
+            # Already stated in the grouped price line. Retain both close-based
+            # references, including any real protection levels.
+            price_status = ''
+        card.append('- **撤退・保護** '+(price_status+'｜' if price_status else '')+
+                    '主軸終値参考 '+_frame_text(d['main'],pair,clock)+
                     '／局所終値参考 '+_frame_text(d['local'],pair,clock))
         prior=d['prior']; notes=[]
         if d['conflict']:notes.append('競合：価格停止/失効の確認を優先、終値継続を入口許可にしない')
